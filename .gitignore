@@ -116,3 +116,9 @@ _sessionzip/
 /prebuilt/core/*
 !/prebuilt/core/fqapi_core-1.0.262+262-android-arm64.so
 !/prebuilt/core/fqapi_core-1.0.262+262-android-armv7.so
+
+# 含本机工具链/桌面路径的本地构建辅助脚本，不随源码分发
+/android44-compat/build.sh
+/android44-lite/build.sh
+/scripts/build_main_apk.sh
+/shot.sh
