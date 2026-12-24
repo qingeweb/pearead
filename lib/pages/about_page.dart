@@ -233,7 +233,7 @@ class _AboutInfoCard extends StatelessWidget {
           _InfoRow(
             icon: LucideIcons.square_arrow_out_up_right,
             title: '检查更新',
-            subtitle: '蓝奏云对比版本并获取最新安装包',
+            subtitle: '在线对比版本并获取最新安装包',
             onTap: () => _checkForUpdate(context),
           ),
           _InfoRow(
@@ -486,7 +486,7 @@ Future<void> _checkForUpdate(BuildContext context) async {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
             SizedBox(width: 12),
-            Expanded(child: Text('正在检查蓝奏云版本…')),
+            Expanded(child: Text('正在检查最新版本…')),
           ],
         ),
       ),
@@ -522,10 +522,10 @@ Future<void> _checkForUpdate(BuildContext context) async {
         title: Text('发现新版本 ${target.version}'),
         content: Text(
           '当前${info.variantLabel}：${info.currentVersion}\n'
-          '蓝奏云版本：${target.version}\n'
+          '最新版本：${target.version}\n'
           '安装包：${target.installName}（${target.size}）\n\n'
-          '可直接点「立即更新」通过蓝奏云应用内下载安装；'
-          '若网络触发蓝奏云验证，可改用百度网盘下载（提取码：$_baiduPanCode）。',
+          '可直接点「立即更新」在应用内下载安装；'
+          '若网络触发安全验证，可改用百度网盘下载（提取码：$_baiduPanCode）。',
           style: const TextStyle(height: 1.5),
         ),
         actions: [
@@ -556,7 +556,7 @@ Future<void> _checkForUpdate(BuildContext context) async {
     context,
     title: '当前已是最新版本',
     message: '当前${info.variantLabel}：${info.currentVersion}\n'
-        '${info.targetApk == null ? '蓝奏云文件夹暂未发现${info.variantLabel}安装包' : '蓝奏云最新版本：${info.targetApk!.version}'}',
+        '${info.targetApk == null ? '暂未发现${info.variantLabel}安装包' : '最新版本：${info.targetApk!.version}'}',
   );
 }
 
@@ -613,7 +613,7 @@ Future<void> _startInAppUpdate(BuildContext context, LanzouFile file) async {
     return;
   }
   final reason = failure.toString().contains('PlatformException')
-      ? '蓝奏云安全验证未通过或网络异常，请稍后重试。'
+      ? '安全验证未通过或网络异常，请稍后重试。'
       : '$failure';
   await _showUpdateDialog(
     context,

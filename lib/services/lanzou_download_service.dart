@@ -11,7 +11,7 @@ import 'lanzou_update_checker.dart';
 
 /// 蓝奏云要求验证码/风控时抛出，调用方回退浏览器打开单文件页。
 class LanzouDownloadBlockedException implements Exception {
-  const LanzouDownloadBlockedException([this.message = '蓝奏云要求人机验证']);
+  const LanzouDownloadBlockedException([this.message = '需要人机验证']);
   final String message;
   @override
   String toString() => message;
@@ -22,7 +22,7 @@ class LanzouVerifyPageException implements Exception {
   const LanzouVerifyPageException(this.html);
   final String html;
   @override
-  String toString() => '蓝奏云返回了验证页面';
+  String toString() => '服务器返回了验证页面';
 }
 
 /// 应用内解析蓝奏云真实下载地址并一键下载安装 APK。

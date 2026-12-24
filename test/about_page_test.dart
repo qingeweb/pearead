@@ -36,7 +36,7 @@ void main() {
     expect(find.text('当前版本'), findsOneWidget);
     expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
-    expect(find.text('蓝奏云对比版本并获取最新安装包'), findsOneWidget);
+    expect(find.text('在线对比版本并获取最新安装包'), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
     expect(find.text('GPL-3.0 与第三方组件许可'), findsOneWidget);
     expect(find.text('Source Code'), findsNothing);

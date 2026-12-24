@@ -257,7 +257,7 @@ abstract final class LanzouUpdateChecker {
     try {
       final page = await _get(httpClient, folderUrl);
       if (page.statusCode != 200) {
-        throw Exception('无法打开蓝奏云分享页 (${page.statusCode})');
+        throw Exception('无法打开版本列表页 (${page.statusCode})');
       }
       final html = page.body;
       String? pick(String pattern) => RegExp(pattern).firstMatch(html)?.group(1);
@@ -273,7 +273,7 @@ abstract final class LanzouUpdateChecker {
           fid == null ||
           uid == null ||
           puid == null) {
-        throw Exception('蓝奏云分享页格式已变化');
+        throw Exception('版本列表页格式已变化');
       }
 
       final response = await _post(
@@ -298,15 +298,15 @@ abstract final class LanzouUpdateChecker {
         },
       );
       if (response.statusCode != 200) {
-        throw Exception('蓝奏云列表请求失败 (${response.statusCode})');
+        throw Exception('版本列表请求失败 (${response.statusCode})');
       }
       final payload = jsonDecode(response.body) as Map<String, dynamic>;
       final zt = payload['zt'].toString();
       if (zt != '1') {
-        throw Exception(payload['info']?.toString() ?? '蓝奏云提取码无效');
+        throw Exception(payload['info']?.toString() ?? '提取码无效');
       }
       final rawList = payload['text'];
-      if (rawList is! List) throw Exception('蓝奏云返回数据格式异常');
+      if (rawList is! List) throw Exception('服务器返回数据格式异常');
 
       return rawList
           .whereType<Map<String, dynamic>>()

@@ -329,7 +329,7 @@ class DownloadsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Activity
         val poll = object : Runnable {
             override fun run() {
                 if (finished || SystemClock.elapsedRealtime() - start > 50_000) {
-                    if (!finished) fail("蓝奏云安全验证超时，请重试")
+                    if (!finished) fail("安全验证超时，请重试")
                     return
                 }
                 // 自动执行风控页 down_r(2) 或点击真正的下载链接。

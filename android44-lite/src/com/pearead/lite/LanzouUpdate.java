@@ -219,7 +219,7 @@ final class LanzouUpdate {
     /** null 表示文件夹中没有lite版 APK；有新版时由调用方与当前版本比较。 */
     static Result latestLite() throws Exception {
         CloudNet.Response page = get(FOLDER_URL, "User-Agent", DESKTOP_UA);
-        if (page.status != 200) throw new Exception("无法打开蓝奏云分享页 (" + page.status + ")");
+        if (page.status != 200) throw new Exception("无法打开版本列表页 (" + page.status + ")");
         String html = page.text();
         String t = varValue(html, pick(Pattern.compile("'t'\\s*:\\s*([A-Za-z_]\\w*)"), html));
         String k = varValue(html, pick(Pattern.compile("'k'\\s*:\\s*([A-Za-z_]\\w*)"), html));
@@ -227,7 +227,7 @@ final class LanzouUpdate {
         String uid = pick(Pattern.compile("'uid'\\s*:\\s*'([^']+)'"), html);
         String puid = pick(Pattern.compile("'puid'\\s*:\\s*'([^']+)'"), html);
         if (t == null || k == null || fid == null || uid == null || puid == null) {
-            throw new Exception("蓝奏云分享页格式已变化");
+            throw new Exception("版本列表页格式已变化");
         }
 
         String body = form("lx", "2", "fid", fid, "uid", uid, "puid", puid,
@@ -236,13 +236,13 @@ final class LanzouUpdate {
                 "User-Agent", DESKTOP_UA, "Referer", FOLDER_URL,
                 "X-Requested-With", "XMLHttpRequest",
                 "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-        if (resp.status != 200) throw new Exception("蓝奏云列表请求失败 (" + resp.status + ")");
+        if (resp.status != 200) throw new Exception("版本列表请求失败 (" + resp.status + ")");
         JSONObject payload = new JSONObject(resp.text());
         if (!"1".equals(payload.optString("zt"))) {
-            throw new Exception(payload.optString("info", "蓝奏云提取码无效"));
+            throw new Exception(payload.optString("info", "提取码无效"));
         }
         JSONArray list = payload.optJSONArray("text");
-        if (list == null) throw new Exception("蓝奏云返回数据格式异常");
+        if (list == null) throw new Exception("服务器返回数据格式异常");
 
         List<Candidate> found = new ArrayList<Candidate>();
         for (int i = 0; i < list.length(); i++) {
@@ -363,7 +363,7 @@ final class LanzouUpdate {
         }
         if (candidates.isEmpty()) {
             android.util.Log.w("LanzouUpdate", "no download candidates");
-            return "蓝奏云未返回下载地址";
+            return "未返回下载地址";
         }
         for (String url : candidates) {
             try {
@@ -409,7 +409,7 @@ final class LanzouUpdate {
                 if (out.exists()) out.delete();
             }
         }
-        return "蓝奏云要求人机验证或下载地址失效";
+        return "需要人机验证或下载地址失效";
     }
 
     private static void writeAndInstall(Context ctx, File out, CloudNet.Response resp)
