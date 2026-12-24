@@ -1,0 +1,28 @@
+{
+  "bookSourceName": "内置漫画源(看漫画)",
+  "bookSourceUrl": "https://m.kanman.com#builtin",
+  "bookSourceGroup": "漫画",
+  "bookSourceType": 2,
+  "enabled": true,
+  "searchUrl": "https://m.kanman.com/api/serachcomic/?product_id=1&productname=kmh&platformname=wap&serachKey={{key}}&topNumber=10",
+  "ruleSearch": {
+    "bookList": "$.data.*",
+    "name": "$.comic_name@put:{bid:$.comic_id}",
+    "author": "$.cartoon_author_list_name",
+    "intro": "$.cartoon_desc",
+    "coverUrl": "https://image.yqmh.com/mh/{{$.comic_id}}.jpg-300x400.webp",
+    "bookUrl": "https://m.kanman.com/api/getchapterlist?product_id=1&productname=kmh&platformname=wap&comic_id={{$.comic_id}}"
+  },
+  "ruleBookInfo": {
+    "name": "$.comic_name",
+    "tocUrl": "https://m.kanman.com/api/getchapterlist?product_id=1&productname=kmh&platformname=wap&comic_id=@get:{bid}"
+  },
+  "ruleToc": {
+    "chapterList": "$.data.*",
+    "chapterName": "$.chapter_name",
+    "chapterUrl": "https://m.kanman.com/api/getchapterinfov2?product_id=1&productname=kmh&platformname=wap&comic_id=@get:{bid}&chapter_newid={{$.chapter_newid}}&isWebp=1&quality=low"
+  },
+  "ruleContent": {
+    "content": "$.data.current_chapter.chapter_img_list@js:result.split(\"\\n\").map(x=>'<img src=\"'+x+'\">').join(\"\\n\")"
+  }
+}

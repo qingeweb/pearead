@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 墨水屏主题：与主程序 _createEinkTheme() 一致，纯白底 #FFFFFF、纯黑字 #000000、纯黑框线。 -->
+    <style name="AppTheme" parent="@android:style/Theme.Holo.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:textColorPrimary">#FF000000</item>
+        <item name="android:textColorSecondary">#FF000000</item>
+        <item name="android:divider">#FF000000</item>
+        <item name="android:alertDialogTheme">@style/InkDialog</item>
+    </style>
+
+    <!-- 墨水屏对话框：取消 Holo 自带的 panel_holo_light 9-patch 阴影/矩形框，
+         只保留 InkUI.styleDialog 设置的小圆角白底黑框，文字与分隔线纯黑。 -->
+    <style name="InkDialog" parent="@android:style/Theme.Holo.Light.Dialog">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:panelBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowFrame">@null</item>
+        <item name="android:backgroundDimAmount">0.0</item>
+        <item name="android:background">@android:color/transparent</item>
+        <item name="android:textColor">#FF000000</item>
+        <item name="android:textColorPrimary">#FF000000</item>
+        <item name="android:divider">@color/ink_black</item>
+        <item name="android:listDivider">@color/ink_black</item>
+    </style>
+</resources>

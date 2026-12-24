@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=novel-sound
+Name[zh_CN]=novel-sound 阅读器
+Comment=Books, comics and audio
+Exec=/usr/bin/pearead
+Icon=com.pearead.pearead
+Terminal=false
+Categories=AudioVideo;
+StartupWMClass=com.pearead.pearead
