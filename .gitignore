@@ -114,5 +114,5 @@ _sessionzip/
 /*.xml
 # 上游预编译核心库：只跟踪当前版本的 Android arm64/armv7，其余平台与旧版本不入库
 /prebuilt/core/*
-!/prebuilt/core/fqapi_core-1.0.261+261-android-arm64.so
-!/prebuilt/core/fqapi_core-1.0.261+261-android-armv7.so
+!/prebuilt/core/fqapi_core-1.0.262+262-android-arm64.so
+!/prebuilt/core/fqapi_core-1.0.262+262-android-armv7.so

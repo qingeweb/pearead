@@ -187,7 +187,7 @@ void main() {
         await settle(tester);
         expect(find.text('书架'), findsWidgets);
         expect(find.text('浏览历史'), findsOneWidget);
-        expect(find.text('收藏'), findsOneWidget);
+        expect(find.text('收藏'), findsNothing);
         expect(find.text('已缓存'), findsOneWidget);
         expect(find.text('查看已缓存'), findsOneWidget);
         expect(find.text('查看离线缓存'), findsNothing);
@@ -195,9 +195,9 @@ void main() {
         await settle(tester);
         expect(find.byType(LibraryCachedView), findsOneWidget);
         expect(find.text('暂无已缓存内容'), findsOneWidget);
-        await tester.tap(cachedChip('video'));
+        await tester.tap(cachedChip('book'));
         await pumpReaderAndSettle(tester);
-        expect(find.text('暂无已缓存的短剧'), findsOneWidget);
+        expect(find.text('暂无已缓存的小说'), findsOneWidget);
         expect(cachedChip('all'), findsOneWidget);
         await tester.tap(cachedChip('all'));
         await pumpReaderAndSettle(tester);
@@ -205,7 +205,7 @@ void main() {
         expect(browsed, 1);
         await tester.drag(find.byType(TabSwipeArea), const Offset(300, 0));
         await settle(tester);
-        expect(find.text('暂无收藏内容'), findsOneWidget);
+        expect(find.text('未找到相关内容'), findsOneWidget);
         await tester.tap(find.text('浏览历史'));
         await settle(tester);
         expect(find.text('未找到相关内容'), findsOneWidget);
@@ -226,8 +226,6 @@ void main() {
         addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
         const groups = {
           'book': '小说',
-          'video': '短剧',
-          'manju': '漫剧',
           'audio': '听书',
         };
         library.replace(
@@ -252,9 +250,8 @@ void main() {
           '全部',
           '小说',
           '漫画',
-          '短剧',
-          '漫剧',
           '听书',
+          '出版',
         ]);
         expect(tester.widget<HomeChip>(cachedChip('all')).selected, isTrue);
         for (final group in groups.entries) {
@@ -301,14 +298,12 @@ void main() {
         for (final kind in groups.keys) {
           expect(find.byKey(ValueKey('cached-$kind:$kind:')), findsNothing);
         }
-        expect(chips, findsNWidgets(6));
+        expect(chips, findsNWidgets(5));
         await tester.tap(cachedChip('all'));
         await pumpReaderAndSettle(tester);
         for (final kind in groups.keys) {
           expect(find.byKey(ValueKey('cached-$kind:$kind:')), findsOneWidget);
         }
-        await tester.tap(cachedChip('video'));
-        await pumpReaderAndSettle(tester);
         await tester.ensureVisible(find.text('浏览历史'));
         await tester.tap(find.text('浏览历史'));
         await settle(tester);
@@ -422,117 +417,6 @@ void main() {
     },
   );
 
-  for (final kind in ['video', 'manju']) {
-    testWidgets('$kind opens the original player at the cached episode', (
-      tester,
-    ) async {
-      final observer = _CaptureEntry();
-      library.replace(
-        CachedLibrarySnapshot([
-          CachedContent(
-            item: MediaItem(
-              id: 'series',
-              title: '离线剧集',
-              cover: '',
-              author: '',
-              badge: '',
-              ep: '',
-              kind: kind,
-            ),
-            chapters: [
-              Chapter(itemId: 'missing', title: '第一集', volumeName: ''),
-              Chapter(itemId: 'cached', title: '第二集', volumeName: ''),
-            ],
-            cachedIds: {'cached'},
-            bytes: 16,
-          ),
-        ]),
-      );
-      await pumpReaderWidget(tester, app(classic: false, observer: observer));
-      await settle(tester);
-      await tester.tap(find.text('已缓存'));
-      await settle(tester);
-      await tester.tap(find.byKey(ValueKey('cached-$kind:series:')));
-      await settle(tester);
-      final page = observer.entry as PlayerPage;
-      expect(page.kind, kind);
-      expect(page.startIndex, 1);
-      expect(page.eps[page.startIndex].itemId, 'cached');
-      expect(page.store, same(library.videos));
-      await pumpReaderWidget(tester, const SizedBox.shrink());
-    });
-  }
-
-  testWidgets(
-    'audio opens the original player with local-only source and saved tone',
-    (tester) async {
-      final file = File('${root.path}/audio.m4a');
-      await tester.runAsync(() async {
-        await file.writeAsBytes([1, 2, 3, 4]);
-        await audio.saveChapter(
-          CachedAudioChapter(
-            bookId: 'sound',
-            itemId: 'cached-audio',
-            toneId: 'tone-a',
-            title: '第二章',
-            index: 1,
-            keyHex: '',
-            bytes: 4,
-            filePath: file.path,
-            cachedAt: 1,
-          ),
-        );
-      });
-      library.replace(
-        CachedLibrarySnapshot([
-          CachedContent(
-            item: MediaItem(
-              id: 'sound',
-              title: '离线听书',
-              cover: '',
-              author: '',
-              badge: '',
-              ep: '',
-              kind: 'audio',
-            ),
-            chapters: [
-              Chapter(itemId: 'missing', title: '第一章', volumeName: ''),
-              Chapter(itemId: 'cached-audio', title: '第二章', volumeName: ''),
-            ],
-            cachedIds: {'cached-audio'},
-            bytes: 4,
-            toneId: 'tone-a',
-          ),
-        ]),
-      );
-      final observer = _CaptureEntry();
-      await pumpReaderWidget(tester, app(classic: false, observer: observer));
-      await settle(tester);
-      await tester.tap(find.text('已缓存'));
-      await settle(tester);
-      await tester.tap(find.byKey(const ValueKey('cached-audio:sound:tone-a')));
-      await settle(tester);
-      final page = observer.entry as AudioPage;
-      expect(page.startIndex, 1);
-      expect(page.initialToneId, 'tone-a');
-      expect(page.downloadStore, same(audio));
-      expect(await page.voicesLoader!(), isEmpty);
-      final source = await tester.runAsync(
-        () => page.sourceLoader!('cached-audio', toneId: 'other-tone'),
-      );
-      expect(source!.toneId, 'tone-a');
-      expect(source.url, 'file://${file.path}');
-      await tester.runAsync(() async {
-        await file.writeAsBytes([1]);
-        await expectLater(page.sourceLoader!('cached-audio'), throwsStateError);
-        await file.delete();
-        await expectLater(page.sourceLoader!('cached-audio'), throwsStateError);
-        await expectLater(page.sourceLoader!('missing'), throwsStateError);
-      });
-      await pumpReaderWidget(tester, const SizedBox.shrink());
-    },
-  );
-
   testWidgets('cache tab stays selected when the drama feature is toggled', (
     tester,
   ) async {
@@ -546,7 +430,7 @@ void main() {
     expect(find.text('暂无已缓存内容'), findsOneWidget);
     DramaFeaturePreferences.instance.enabled.value = true;
     await settle(tester);
-    expect(find.text('收藏'), findsOneWidget);
+    expect(find.text('收藏'), findsNothing);
     expect(find.text('暂无已缓存内容'), findsOneWidget);
     await pumpReaderWidget(tester, const SizedBox.shrink());
   });

@@ -138,7 +138,7 @@ void main() {
       client: client,
     );
     expect(lite.isLite, isTrue);
-    expect(lite.variantLabel, '精简版');
+    expect(lite.variantLabel, 'lite版');
     expect(lite.targetApk?.id, 'iLITE20');
     expect(lite.targetApk?.url, 'https://xiuku.lanzoue.com/iLITE20');
     expect(lite.hasUpdate, isTrue);

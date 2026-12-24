@@ -46,6 +46,8 @@ abstract final class LanzouDownloadService {
       final updateDir = Directory('${baseDir.path}/updates')
         ..createSync(recursive: true);
       final safeName = file.installName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      // 每次更新只保留当前安装包，避免历次 APK 在 updates/ 里长期堆积（每份约 30MB）。
+      _pruneOldUpdates(updateDir, safeName);
       final out = File('${updateDir.path}/$safeName');
       if (out.existsSync()) out.deleteSync();
 
@@ -93,6 +95,19 @@ abstract final class LanzouDownloadService {
       lastError = error is Exception ? error : Exception(error.toString());
     }
     throw lastError ?? const LanzouDownloadBlockedException();
+  }
+
+  /// 清理 updates/ 中除 [keepName] 外的旧安装包（失败不影响更新）。
+  static void _pruneOldUpdates(Directory dir, String keepName) {
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        if (name == keepName) continue;
+        if (!name.endsWith('.apk') && !name.endsWith('.zip')) continue;
+        entity.deleteSync();
+      }
+    } catch (_) {}
   }
 
   static Future<void> _download(

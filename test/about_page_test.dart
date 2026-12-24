@@ -36,23 +36,23 @@ void main() {
     expect(find.text('当前版本'), findsOneWidget);
     expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
-    expect(find.text('前往 GitHub 发布页查看新版本'), findsOneWidget);
+    expect(find.text('蓝奏云对比版本并获取最新安装包'), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
     expect(find.text('GPL-3.0 与第三方组件许可'), findsOneWidget);
     expect(find.text('Source Code'), findsNothing);
-    expect(find.text('源代码'), findsOneWidget);
-    expect(find.text('问题反馈'), findsOneWidget);
-    // 手机关于页在两种外观下共用设置外壳，五个信息行保持独立点按。
+    expect(find.text('源代码'), findsNothing);
+    expect(find.text('问题反馈'), findsNothing);
+    // 手机关于页精简为三行：当前版本 / 检查更新 / 开源许可。
     expect(find.byType(SettingsScaffold), findsOneWidget);
     expect(find.byType(SettingsGroupCard), findsNothing);
     final rows = find.byType(SettingsRow);
-    expect(rows, findsNWidgets(5));
+    expect(rows, findsNWidgets(3));
     expect(find.byType(ListTile), findsNothing);
     expect(
       find.descendant(of: rows, matching: find.byType(InkWell)),
-      findsNWidgets(5),
+      findsNWidgets(3),
     );
-    const infoRows = ['当前版本', '检查更新', '开源许可', '源代码', '问题反馈'];
+    const infoRows = ['当前版本', '检查更新', '开源许可'];
     var previousTop = double.negativeInfinity;
     for (final title in infoRows) {
       final row = find.widgetWithText(SettingsRow, title);

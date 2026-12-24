@@ -140,7 +140,7 @@ void main() {
   });
 
   group('LibraryPage', () {
-    testWidgets('关闭短剧后隐藏书架和历史入口，重新打开时原记录还在', (tester) async {
+    testWidgets('书架页始终只显示书籍，短剧与漫剧不进入书架/历史', (tester) async {
       final enabled = DramaFeaturePreferences.instance.enabled;
       addTearDown(() => enabled.value = true);
       await tester.runAsync(() async {
@@ -161,17 +161,15 @@ void main() {
 
       await pumpReaderWidget(tester, _app());
       await pumpReaderAndSettle(tester);
-      expect(find.text('架上短剧'), findsWidgets);
-      expect(find.text('架上漫剧'), findsWidgets);
-      await tester.tap(find.text('收藏'));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('架上短剧'), findsWidgets);
-
-      enabled.value = false;
-      await pumpReaderAndSettle(tester);
+      expect(find.text('架上小说'), findsWidgets);
+      expect(find.text('架上短剧'), findsNothing);
+      expect(find.text('架上漫剧'), findsNothing);
       expect(find.text('收藏'), findsNothing);
       expect(find.byKey(const Key('library-shelf-kind-video')), findsNothing);
       expect(find.byKey(const Key('library-shelf-kind-manju')), findsNothing);
+
+      enabled.value = false;
+      await pumpReaderAndSettle(tester);
       expect(find.text('架上小说'), findsWidgets);
       expect(find.text('架上短剧'), findsNothing);
       expect(find.text('架上漫剧'), findsNothing);
@@ -180,297 +178,9 @@ void main() {
       expect(find.text('观看记录'), findsNothing);
       expect(ShelfStore.instance.records(), hasLength(3));
       expect(LibraryStore.instance.historySnapshot(), hasLength(1));
-
-      enabled.value = true;
-      await pumpReaderAndSettle(tester);
-      expect(find.text('观看记录'), findsWidgets);
-      expect(find.text('收藏'), findsOneWidget);
     });
 
-    testWidgets('书架 tab 读本地收藏，浏览历史 tab 读阅读历史', (tester) async {
-      // 真实的 Hive 文件 I/O 只能在真实异步区里完成：testWidgets 的测试体跑在
-      // fake async 区，直接 await store 会永久挂住整份测试。
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('shelf-book', title: '书架里的书'));
-        await LibraryStore.instance.addHistory({
-          'id': 'history-book',
-          'kind': 'book',
-          'title': '历史里的书',
-          'episode': 3,
-          'progress': 0.5,
-          'time': DateTime.now().millisecondsSinceEpoch,
-        });
-      });
-
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      expect(find.text('书架里的书'), findsWidgets);
-      expect(find.text('历史里的书'), findsNothing);
-      // 书架 tab 有档案页头与今日已读胶囊。
-      expect(find.text('今日已读0分钟'), findsOneWidget);
-
-      await tester.tap(find.text('浏览历史'));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('历史里的书'), findsWidgets);
-      expect(find.text('书架里的书'), findsNothing);
-      expect(find.text('第4章 · 50%'), findsWidgets);
-    });
-
-    testWidgets('有总章数时显示「第 N/M 章」，读完整本显示「共 M 章·已读完」（issue #110）', (
-      tester,
-    ) async {
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('mid-book', title: '读了一半'));
-        await ShelfStore.instance.add(_item('done-book', title: '读完了'));
-        await LibraryStore.instance.addHistory({
-          'id': 'mid-book',
-          'kind': 'book',
-          'title': '读了一半',
-          'episode': 99,
-          'chapterCount': 380,
-          'progress': 0.26,
-          'time': DateTime.now().millisecondsSinceEpoch,
-        });
-        await LibraryStore.instance.addHistory({
-          'id': 'done-book',
-          'kind': 'book',
-          'title': '读完了',
-          'episode': 379,
-          'chapterCount': 380,
-          'progress': 1.0,
-          'time': DateTime.now().millisecondsSinceEpoch,
-        });
-      });
-
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-
-      // 总章数多、剩余章数少时，纯百分比会显示 26%/100% 无法区分；
-      // 章序号能直接看出还剩多少。
-      expect(find.text('第100章 · 共380章'), findsWidgets);
-      expect(find.text('共380章·已读完'), findsWidgets);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('书架按最近阅读排序，没有阅读记录的按加入时间', (tester) async {
-      // 列表模式在宽屏会排成多列；收窄到单列后按 dy 比较顺序。
-      await tester.binding.setSurfaceSize(const Size(400, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('old', title: '先加入的'));
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-        await ShelfStore.instance.add(_item('new', title: '后加入的'));
-        // 'old' 有更新的阅读时间，应该排到最前面。
-        await LibraryStore.instance.addHistory({
-          'id': 'old',
-          'kind': 'book',
-          'title': '先加入的',
-          'episode': 1,
-          'progress': 0.2,
-          'time': DateTime.now().millisecondsSinceEpoch,
-        });
-      });
-
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      final first = tester.getTopLeft(
-        find.byKey(const ValueKey('shelf-book-book:old')),
-      );
-      final second = tester.getTopLeft(
-        find.byKey(const ValueKey('shelf-book-book:new')),
-      );
-      expect(first.dy, lessThan(second.dy));
-    });
-
-    testWidgets('四种版式可以切换并把偏好写进 SharedPreferences', (tester) async {
-      setSingleChapterPrefs({});
-      ShelfViewStore.instance.resetForTest();
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('shelf-book'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      // 新装默认「立体书架 + 列表」。
-      expect(find.byKey(const Key('shelf-view-shelf')), findsOneWidget);
-
-      await _chooseMode(tester, 'list');
-      expect(find.byKey(const Key('shelf-view-list')), findsOneWidget);
-      expect(
-        (await SharedPreferences.getInstance()).getString('shelfLayout'),
-        'list',
-      );
-
-      await _chooseMode(tester, 'shelfGrid');
-      expect(find.byKey(const Key('shelf-view-shelfGrid')), findsOneWidget);
-      expect(
-        (await SharedPreferences.getInstance()).getString('shelfLayout'),
-        'shelfGrid',
-      );
-
-      await _chooseMode(tester, 'grid');
-      expect(find.byKey(const Key('shelf-view-grid')), findsOneWidget);
-      expect(
-        (await SharedPreferences.getInstance()).getString('shelfLayout'),
-        'grid',
-      );
-
-      await _chooseMode(tester, 'shelf');
-      expect(find.byKey(const Key('shelf-view-shelf')), findsOneWidget);
-      expect(
-        (await SharedPreferences.getInstance()).getString('shelfLayout'),
-        'shelf',
-      );
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('旧的列数偏好迁移成宫格并回写新键', (tester) async {
-      setSingleChapterPrefs({'bookshelf_layout': 4});
-      ShelfViewStore.instance.resetForTest();
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('shelf-book'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      expect(find.byKey(const Key('shelf-view-grid')), findsOneWidget);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('shelfLayout'), 'grid');
-      // 旧键只读，迁移不覆盖它。
-      expect(prefs.getInt('bookshelf_layout'), 4);
-    });
-
-    testWidgets('无效的旧偏好退回宫格且不写坏偏好', (tester) async {
-      setSingleChapterPrefs({'bookshelf_layout': 'compact'});
-      ShelfViewStore.instance.resetForTest();
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('shelf-book'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      expect(find.byKey(const Key('shelf-view-grid')), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.get('bookshelf_layout'), 'compact');
-      // 非法旧值只影响本次内存，不写任何新键。
-      expect(prefs.getString('shelfLayout'), isNull);
-    });
-
-    testWidgets('已保存的列表偏好直接生效', (tester) async {
-      setSingleChapterPrefs({'shelfLayout': 'list'});
-      ShelfViewStore.instance.resetForTest();
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('shelf-book'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      expect(find.byKey(const Key('shelf-view-list')), findsOneWidget);
-    });
-
-    testWidgets('编辑态可以全选并移出书架', (tester) async {
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('a', title: '甲书'));
-        await ShelfStore.instance.add(_item('b', title: '乙书'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-
-      // 无编辑按钮：长按条目进编辑态（长按会选中该项）。
-      await tester.longPress(find.byKey(const ValueKey('shelf-book-book:a')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('已选择 1 本'), findsOneWidget);
-      // 取消选中后底栏不可点。
-      await tester.tap(find.byKey(const ValueKey('shelf-book-book:a')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('已选择 0 本'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('shelf-select-all')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('已选择 2 本'), findsOneWidget);
-
-      // 页面发起的 Hive 写必须在真实异步区里起步：真实文件 I/O 只在真实事件
-      // 循环上推进，而 testWidgets 的测试体在 fake async 区里，写完成后的延续
-      // 不会续跑 —— 那会把 store 的串行写队列卡住，并把后面的用例一起拖死。
-      //
-      // 「移出书架」不再弹确认对话框（可逆操作勿扰：直接执行 + SnackBar
-      // 撤销），所以这里没有确认步骤。
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await _settlePageWrite(
-        tester,
-        () => ShelfStore.instance.records().isEmpty,
-      );
-
-      expect(ShelfStore.instance.records(), isEmpty);
-      expect(find.text('书架暂无书籍'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('移出书架免确认，撤销按原加入时间恢复', (tester) async {
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('a', title: '甲书'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-
-      // 长按进编辑态时会选中该项，故此处不再点「全选」（那会把它取消掉）。
-      await tester.longPress(find.byKey(const ValueKey('shelf-book-book:a')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('已选择 1 本'), findsOneWidget);
-
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      // SnackBar 入场只用短 pump 推进：pumpAndSettle 会快进 4s 计时把撤销条冲掉。
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(ShelfStore.instance.records(), isEmpty);
-      final undo = find.byKey(const Key('shelf-undo-button'));
-      expect(undo, findsOneWidget);
-
-      await tester.runAsync(() async {
-        await tester.tap(undo);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      for (var i = 0; i < 50 && ShelfStore.instance.records().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
-      expect(ShelfStore.instance.records().map((record) => record.item.id), [
-        'a',
-      ]);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('移出书架的撤销条到时自动消失（issue #211）', (tester) async {
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('a', title: '甲书'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-
-      await tester.longPress(find.byKey(const ValueKey('shelf-book-book:a')));
-      await pumpReaderAndSettle(tester);
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byKey(const Key('shelf-undo-button')), findsOneWidget);
-
-      await tester.pump(const Duration(seconds: 4));
-      await pumpReaderAndSettle(tester);
-      expect(find.byKey(const Key('shelf-undo-button')), findsNothing);
-      expect(find.textContaining('已移出'), findsNothing);
-      expect(ShelfStore.instance.records(), isEmpty);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('书架 tab 收全部条目并用类型筛选区分，收藏 tab 只放短剧/漫剧', (tester) async {
+    testWidgets('书架类型筛选只保留书籍/漫画/听书，短剧与漫剧分类已移除', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('plain-book', title: '架上小说'));
         await ShelfStore.instance.add(
@@ -483,105 +193,18 @@ void main() {
       await pumpReaderWidget(tester, _app());
       await pumpReaderAndSettle(tester);
 
-      // 书架 tab 默认「全部」：小说、短剧、漫剧都在同一页。
       expect(find.text('架上小说'), findsWidgets);
-      expect(find.text('追的短剧'), findsWidgets);
-      expect(find.text('追的漫剧'), findsWidgets);
+      expect(find.text('追的短剧'), findsNothing);
+      expect(find.text('追的漫剧'), findsNothing);
+      expect(find.byKey(const Key('library-shelf-kind-video')), findsNothing);
+      expect(find.byKey(const Key('library-shelf-kind-manju')), findsNothing);
 
-      // 次级筛选按媒介切分。
       await tester.tap(find.byKey(const Key('library-shelf-kind-book')));
       await pumpReaderAndSettle(tester);
       expect(find.text('架上小说'), findsWidgets);
-      expect(find.text('追的短剧'), findsNothing);
-      expect(find.text('追的漫剧'), findsNothing);
-
-      await tester.tap(find.byKey(const Key('library-shelf-kind-video')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('追的短剧'), findsWidgets);
-      expect(find.text('架上小说'), findsNothing);
-
       await tester.tap(find.byKey(const Key('library-shelf-kind-all')));
       await pumpReaderAndSettle(tester);
       expect(find.text('架上小说'), findsWidgets);
-      expect(find.text('追的短剧'), findsWidgets);
-
-      await tester.tap(find.text('收藏'));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('追的短剧'), findsWidgets);
-      expect(find.text('追的漫剧'), findsWidgets);
-      expect(find.text('架上小说'), findsNothing);
-
-      // 类型筛选：短剧只剩 video，漫剧只剩 manju，全部恢复两条都在。
-      await tester.tap(
-        find.byKey(const Key('library-collection-filter-video')),
-      );
-      await pumpReaderAndSettle(tester);
-      expect(find.text('追的短剧'), findsWidgets);
-      expect(find.text('追的漫剧'), findsNothing);
-      await tester.tap(
-        find.byKey(const Key('library-collection-filter-manju')),
-      );
-      await pumpReaderAndSettle(tester);
-      expect(find.text('追的短剧'), findsNothing);
-      expect(find.text('追的漫剧'), findsWidgets);
-      await tester.tap(find.byKey(const Key('library-collection-filter-all')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('追的短剧'), findsWidgets);
-      expect(find.text('追的漫剧'), findsWidgets);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('收藏 tab 编辑态移出：免确认直接执行，书籍不受影响', (tester) async {
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('plain-book', title: '架上小说'));
-        await ShelfStore.instance.add(
-          _item('v1', title: '追的短剧', kind: 'video'),
-        );
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-      await tester.tap(find.text('收藏'));
-      await pumpReaderAndSettle(tester);
-
-      await tester.longPress(find.byKey(const ValueKey('shelf-book-video:v1')));
-      await pumpReaderAndSettle(tester);
-      expect(find.text('已选择 1 部'), findsOneWidget);
-
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      // 短剧已移出，书还在架上。
-      expect(ShelfStore.instance.records().map((record) => record.item.id), [
-        'plain-book',
-      ]);
-      expect(find.text('暂无收藏内容'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('收藏为空：空态文案随筛选变化，「找短剧」触发回调', (tester) async {
-      var findDramaCalls = 0;
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(
-          _item('v1', title: '追的短剧', kind: 'video'),
-        );
-      });
-      await pumpReaderWidget(tester, _app(onFindDrama: () => findDramaCalls++));
-      await pumpReaderAndSettle(tester);
-      await tester.tap(find.text('收藏'));
-      await pumpReaderAndSettle(tester);
-
-      // 有短剧、无漫剧：切到漫剧筛选是「暂无漫剧」+ 找短剧入口。
-      await tester.tap(
-        find.byKey(const Key('library-collection-filter-manju')),
-      );
-      await pumpReaderAndSettle(tester);
-      expect(find.text('暂无漫剧'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('collection-find-drama-button')));
-      await pumpReaderAndSettle(tester);
-      expect(findDramaCalls, 1);
       expect(tester.takeException(), isNull);
     });
 

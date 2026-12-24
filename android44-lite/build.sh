@@ -15,7 +15,16 @@ export JAVA_HOME="$JDK"
 export PATH="$JDKBIN:$PATH"
 
 cd "$PROJ"
-rm -rf gen obj dex build && mkdir -p gen obj dex build/gen
+python - <<'PYCLR'
+import shutil, os
+for d in ('gen', 'obj', 'dex', 'build'):
+    if os.path.isdir(d):
+        shutil.rmtree(d, ignore_errors=False)
+os.makedirs('gen', exist_ok=True)
+os.makedirs('obj', exist_ok=True)
+os.makedirs('dex', exist_ok=True)
+os.makedirs('build/gen', exist_ok=True)
+PYCLR
 
 echo "[0/6] build armv7 CENC native library (API19 compatible)"
 NDK="$TOOL/android-sdk/ndk/28.2.13676358"

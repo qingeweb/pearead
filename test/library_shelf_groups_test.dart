@@ -44,7 +44,7 @@ void main() {
     }
   });
 
-  testWidgets('分组作用于书架 / 浏览历史 / 收藏三个 tab', (tester) async {
+  testWidgets('分组作用于书架 / 浏览历史两个 tab', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     late String group;
@@ -70,24 +70,14 @@ void main() {
     await tester.pumpAndSettle();
 
     await _chooseCategory(tester, '想读');
-    // 书架 tab 收全部媒介:该分组下的书与短剧同页出现(收藏 tab 仍只放视频)。
-    expect(
-      _rowKeys(tester),
-      unorderedEquals(<String>[
-        'shelf-book-video:video-book',
-        'shelf-book-book:shelf-book',
-      ]),
-    );
+    // 书架页不展示短剧/漫剧，只显示该分组下的书籍。
+    expect(_rowKeys(tester), ['shelf-book-book:shelf-book']);
 
     await tester.tap(find.text('浏览历史'));
     await tester.pumpAndSettle();
     await _chooseCategory(tester, '想读');
     expect(_rowKeys(tester), ['shelf-book-book:history-book']);
 
-    await tester.tap(find.text('收藏'));
-    await tester.pumpAndSettle();
-    await _chooseCategory(tester, '想读');
-    expect(_rowKeys(tester), ['shelf-book-video:video-book']);
     expect(tester.takeException(), isNull);
   });
 
@@ -122,6 +112,7 @@ void main() {
     });
     await tester.pumpWidget(_app());
     await tester.pumpAndSettle();
+    await _chooseCategory(tester, '想读');
 
     await tester.longPress(find.byKey(const ValueKey('shelf-book-book:a')));
     await tester.pumpAndSettle();
@@ -145,6 +136,7 @@ void main() {
     });
     await tester.pumpWidget(_app());
     await tester.pumpAndSettle();
+    await _chooseCategory(tester, '想读');
 
     await tester.longPress(
       find.byKey(const ValueKey('shelf-book-book:local_1_ab')),
@@ -238,7 +230,7 @@ List<String> _rowKeys(WidgetTester tester) {
 Future<void> _chooseCategory(WidgetTester tester, String name) async {
   await tester.tap(find.byKey(const Key('shelf-category')));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(name));
+  await tester.tap(find.text(name).last);
   await tester.pumpAndSettle();
 }
 
