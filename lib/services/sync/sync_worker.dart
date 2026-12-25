@@ -205,13 +205,31 @@ class SyncWorker {
     }
   }
 
+  /// 启动与单次计算都设超时：低内存设备（如墨水屏阅读器）上 isolate 可能被
+  /// 系统回收或长时间无响应，若没有超时，等待方会永远停在「正在读取云端记录」。
+  /// 超时后重建 worker，让下一次重试可以自恢复。
+  static const _startTimeout = Duration(seconds: 30);
+  static const _computeTimeout = Duration(seconds: 120);
+
   Future<T> run<T>(SyncWorkRequest request) async {
-    final port = await _ensurePort();
+    final port = await _ensurePort().timeout(
+      _startTimeout,
+      onTimeout: () {
+        _reset('同步计算进程启动超时');
+        throw StateError('同步计算进程启动超时，已自动重启');
+      },
+    );
     final id = ++_nextId;
     final completer = Completer<T>();
     _pending[id] = completer;
     port.send(_SyncWorkEnvelope(id, request));
-    return completer.future;
+    return completer.future.timeout(
+      _computeTimeout,
+      onTimeout: () {
+        _reset('同步计算进程无响应');
+        throw StateError('同步计算超时，已自动重启，本机记录已保留');
+      },
+    );
   }
 
   void dispose() => _reset('同步服务已关闭');

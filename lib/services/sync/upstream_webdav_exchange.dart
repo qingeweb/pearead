@@ -33,6 +33,15 @@ class UpstreamWebDavExchange {
   final WebDavClient journal;
   static const _externalActor = '00000000000000000000000000000000';
 
+  /// 临时 isolate 在低内存设备上可能长时间无响应甚至被系统回收；
+  /// 没有超时会让同步一直停在「正在读取云端记录」，这里给出可恢复的失败。
+  static const _computeTimeout = Duration(seconds: 90);
+
+  static Future<T> _compute<T>(Future<T> Function() work) => work().timeout(
+    _computeTimeout,
+    onTimeout: () => throw const SyncFailure('云端同步计算超时，已保留本机记录，请重试'),
+  );
+
   Future<({SyncDocument document, LibraryBackup? remote, String revision})>
   preview(SyncDocument local, {bool requireJournal = false}) async {
     final state = await _read(requireJournal: requireJournal);
@@ -125,7 +134,7 @@ class UpstreamWebDavExchange {
   static Future<SyncDocument> _mergeForPreview(
     _RemoteState state,
     SyncDocument local,
-  ) => Isolate.run(() => _merge(state, local));
+  ) => _compute(() => Isolate.run(() => _merge(state, local)));
 
   static Future<
     ({
@@ -140,7 +149,7 @@ class UpstreamWebDavExchange {
       proposal,
     })
   >
-  _prepareWrite(_RemoteState state, SyncDocument local) => Isolate.run(() {
+  _prepareWrite(_RemoteState state, SyncDocument local) => _compute(() => Isolate.run(() {
     final merged = _merge(state, local);
     final projection = _project(merged, state.publicDocument);
     WebDavSyncDocument.decode(projection);
@@ -166,7 +175,7 @@ class UpstreamWebDavExchange {
         targetHash: proposal.targetHash,
       ),
     );
-  });
+  }));
 
   Future<_RemoteState> _read({required bool requireJournal}) async {
     final metadata = await journal.read();
@@ -180,7 +189,7 @@ class UpstreamWebDavExchange {
   static Future<_RemoteState> _decodeInBackground(
     WebDavRemote file,
     WebDavRemote metadata,
-  ) => Isolate.run(() {
+  ) => _compute(() => Isolate.run(() {
     final document = file.bytes == null
         ? null
         : WebDavSyncDocument.decode(file.bytes!);
@@ -205,7 +214,7 @@ class UpstreamWebDavExchange {
       }
     }
     return _RemoteState(file, metadata, document, committed, pending);
-  });
+  }));
 
   static SyncDocument _merge(_RemoteState state, SyncDocument local) {
     var base = state.committed;
@@ -423,7 +432,7 @@ class UpstreamWebDavExchange {
       bytes == null ? null : sha256.convert(bytes).toString();
 
   static Future<String?> _hashInBackground(Uint8List? bytes) =>
-      Isolate.run(() => _hash(bytes));
+      _compute(() => Isolate.run(() => _hash(bytes)));
 
   static Uint8List _encode(SyncDocument? committed, _Proposal? pending) =>
       Uint8List.fromList(

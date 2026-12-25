@@ -391,11 +391,14 @@ class SyncExchange {
     bool prepare = true,
     Map<String, String>? cachedFingerprints,
     void Function(String phase)? mark,
+    void Function(String status)? onStatus,
   }) async {
     if (prepare) {
+      onStatus?.call('正在连接云端目录…');
       await transport.prepare();
       mark?.call('prepare');
     }
+    onStatus?.call('正在读取云端目录…');
     final names = (await transport.list())
         .where(syncSlotPattern.hasMatch)
         .toSet();
@@ -424,6 +427,7 @@ class SyncExchange {
         : ordered.where((name) => !unchangedSlots.contains(name)).toList();
     final raw = <String, Uint8List?>{};
     final limit = parallelReads.clamp(1, 6);
+    onStatus?.call('正在下载云端记录…');
     for (var start = 0; start < toRead.length; start += limit) {
       final batch = toRead.skip(start).take(limit).toList();
       final results = await Future.wait(batch.map(transport.read));
@@ -433,6 +437,7 @@ class SyncExchange {
     }
     if (toRead.isNotEmpty) mark?.call('download');
     // 解压 + JSON 解析 + SHA-256 校验放到常驻后台 worker，避免低配机同步时界面卡死。
+    onStatus?.call('正在解析云端记录…');
     final decoded = await SyncWorker.instance
         .run<({Map<String, SyncSlot> slots, Set<String> failed,
           Map<String, String> reasons})>(

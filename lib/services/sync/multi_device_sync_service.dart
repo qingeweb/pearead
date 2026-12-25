@@ -1079,10 +1079,19 @@ class MultiDeviceSyncService extends ChangeNotifier
         );
         _activeUpstream = upstream;
         final published = await _serial(() async => _document.copy());
-        final merged = await upstream.sync(
-          published,
-          requireJournal: _upstreamEstablished,
-        );
+        final merged = await upstream
+            .sync(
+              published,
+              requireJournal: _upstreamEstablished,
+            )
+            .timeout(
+              const Duration(minutes: 3),
+              onTimeout: () => throw const SyncFailure(
+                '读取云端记录超时，已保留本机记录，将自动重试',
+              ),
+            );
+        status = '正在合并多端记录…';
+        notifyListeners();
         final serverVersion = await _documentVersion(merged);
         await _serial(() async {
           await _capture();
@@ -1113,11 +1122,22 @@ class MultiDeviceSyncService extends ChangeNotifier
         transport,
         parallelReads: transport is AliSyncTransport ? 3 : 1,
       );
-      final slots = await exchange.readAll(
-        prepare: _config['provider'] != 'webdav-compat',
-        cachedFingerprints: _slotFingerprints,
-        mark: mark,
-      );
+      final slots = await exchange
+          .readAll(
+            prepare: _config['provider'] != 'webdav-compat',
+            cachedFingerprints: _slotFingerprints,
+            mark: mark,
+            onStatus: (text) {
+              status = text;
+              notifyListeners();
+            },
+          )
+          .timeout(
+            const Duration(minutes: 3),
+            onTimeout: () => throw const SyncFailure(
+              '读取云端记录超时，已保留本机记录，将自动重试',
+            ),
+          );
       slotCount = slots.length;
       skippedSlots = exchange.unchangedSlots.length;
       mark('read');
