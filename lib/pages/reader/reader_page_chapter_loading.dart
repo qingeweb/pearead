@@ -467,7 +467,14 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         _replacement = replacement;
         _content = text;
         _chapterContent = content;
-        _savedPosition = saved;
+        // 同步过来的 chapterId 可能因目录差异而失效，此时按 episode 打开了对应章；
+        // 把锚点对齐到当前章，restore() 才能沿用 textOffset 而不是回章首。
+        _savedPosition = saved != null &&
+                saved['chapterId']?.toString() != chapter.itemId &&
+                saved['episode'] == _index &&
+                (saved['positionVersion'] == 1 || saved['positionVersion'] == 2)
+            ? {...saved, 'chapterId': chapter.itemId}
+            : saved;
         _loading = false;
         _keepChapterEndAnchor = startAtEnd;
         // Reuse the last known decorations when the same chapter version is
