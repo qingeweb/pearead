@@ -134,7 +134,7 @@ void main() {
       find.byKey(const Key('chapter_cache_all')).hitTestable(),
       findsOneWidget,
     );
-    await tester.ensureVisible(find.textContaining('关闭面板会停止下载'));
+    await tester.ensureVisible(find.textContaining('关闭面板会继续后台下载'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
@@ -270,7 +270,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('classic-cache-content')), findsNothing);
       expect(find.byType(Wrap), findsOneWidget);
-      expect(find.textContaining('关闭此面板会停止下载'), findsOneWidget);
+      expect(find.textContaining('关闭此面板会继续后台下载'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }

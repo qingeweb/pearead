@@ -14,6 +14,7 @@ import 'home/home_sheet.dart';
 import 'missing_illustration_chapters.dart';
 import 'reader/reader_theme.dart';
 import 'reader/settings/reader_settings_widgets.dart';
+import 'shelf/shelf_feedback.dart';
 
 /// 章节缓存面板的外壳：听书页用通用 HomeSheetFrame，阅读器用阅读设置面板
 /// 那套 ReaderSettingsSheetFrame（配色跟随阅读背景 preset）。
@@ -64,6 +65,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
   Set<String> _cached = {};
   String? _cacheError;
   late final ChapterDownload _batch;
+  ({OverlayState overlay, CapturedThemes themes})? _rootFeedbackScope;
   BookTxtExport? _export;
   BookTxtExportState? _lastExportResult;
   bool _includeIllustrations = false;
@@ -140,6 +142,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
   @override
   void initState() {
     super.initState();
+    _rootFeedbackScope = captureRootFeedbackScope(context);
     _batch = ChapterDownload(
       cache: widget.cache,
       book: widget.book,
@@ -152,8 +155,29 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
 
   @override
   void dispose() {
-    // Closing the panel stops the batch it started; saved chapters stay.
-    _batch.dispose();
+    // 点 X 关闭面板不停止缓存：只有主动点「停止缓存」才取消任务。
+    // 进行中的批次转入后台继续下载，结束后用全局统一提示条告知完成。
+    if (_batch.value.running) {
+      final batch = _batch;
+      final scope = _rootFeedbackScope;
+      final title = widget.book.title;
+      batch.removeListener(_onBatchChanged);
+      void onFinished() {
+        if (batch.value.running) return;
+        batch.removeListener(onFinished);
+        final state = batch.value;
+        final message = state.message?.contains('缓存未完成') == true ||
+                state.message?.contains('未开始') == true
+            ? '缓存未完成：$title，检查网络后可重试'
+            : '缓存完成：$title，已保存 ${state.completed} 章，可离线阅读';
+        showRootFeedback(scope, message);
+        Future.microtask(batch.dispose);
+      }
+
+      batch.addListener(onFinished);
+    } else {
+      _batch.dispose();
+    }
     // But an export already saving must finish rather than be cut off.
     _export?.removeListener(_onExportChanged);
     super.dispose();
@@ -589,7 +613,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
         ),
       const SizedBox(height: 12),
       Text(
-        '关闭此面板会停止下载。「缓存后面全部章节」「缓存整书」以及导出的章节会一直保留；自动缓存的章节最多保留 '
+        '关闭此面板会继续后台下载，主动点「停止缓存」才停止。「缓存后面全部章节」「缓存整书」以及导出的章节会一直保留；自动缓存的章节最多保留 '
         '$capacity 章或 80 MB，超出后清理较久未读的。',
         style: Theme.of(context).textTheme.bodySmall,
       ),
@@ -779,7 +803,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
               Text(_description, style: secondary),
               const SizedBox(height: 8),
               Text(
-                '关闭面板会停止下载。「缓存后面全部章节」「缓存整书」以及导出的章节一直保留；自动缓存最多保留 '
+                '关闭面板会继续后台下载，主动点「停止缓存」才停止。「缓存后面全部章节」「缓存整书」以及导出的章节一直保留；自动缓存最多保留 '
                 '$capacity 章或 80 MB，超出后清理较久未读的。',
                 style: secondary,
               ),
