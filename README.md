@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zhangqingi/pearead"><img src="https://img.shields.io/badge/GitHub-zhangqingi%2Fpearead-087E8B" alt="源码仓库"></a>
+  <a href="https://github.com/qingeweb/pearead"><img src="https://img.shields.io/badge/GitHub-qingeweb%2Fpearead-087E8B" alt="源码仓库"></a>
   <img src="https://img.shields.io/badge/Android-4.4%20%7C%2016-2E7D32" alt="支持 Android 4.4–16">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 开源协议"></a>
 </p>
@@ -43,7 +43,7 @@
 安装包通过以下两个渠道发布，任选其一：
 
 - **百度网盘**：https://pan.baidu.com/s/1dp3OW2r_tYhsibbmsb1IzA （提取码：`6666`）
-- **GitHub Releases**：https://github.com/zhangqingi/pearead/releases
+- **GitHub Releases**：https://github.com/qingeweb/pearead/releases
 
 | 安装包 | 适用设备 | 说明 |
 | --- | --- | --- |
@@ -73,7 +73,7 @@
 
 先检查网络，换个网络或重启应用再试。在线内容依赖第三方服务，对方调整或网络波动可能导致暂时不可用。
 
-持续失败请在[本项目 Issues](https://github.com/zhangqingi/pearead/issues)反馈，附上应用版本、设备型号、作品名称或编号以及错误截图。
+持续失败请在[本项目 Issues](https://github.com/qingeweb/pearead/issues)反馈，附上应用版本、设备型号、作品名称或编号以及错误截图。
 
 </details>
 
@@ -95,7 +95,7 @@
 
 ## 参与与反馈
 
-使用中遇到问题或有功能建议，欢迎在[本项目 Issues](https://github.com/zhangqingi/pearead/issues)提交反馈；想一起改进项目，可查看[贡献指南](CONTRIBUTING.md)。
+使用中遇到问题或有功能建议，欢迎在[本项目 Issues](https://github.com/qingeweb/pearead/issues)提交反馈；想一起改进项目，可查看[贡献指南](CONTRIBUTING.md)。
 
 ## 上游引用与二次开发声明
 
