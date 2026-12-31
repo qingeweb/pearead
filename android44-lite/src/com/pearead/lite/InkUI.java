@@ -379,11 +379,21 @@ final class InkUI {
                     }
                 }
             }
+            // Holo Dialog 的标题面板即使没设标题也会占位并画分隔线，
+            // 造成弹窗上方一段空白框；空标题时一并隐藏。
+            View titleView = dialog.findViewById(android.R.id.title);
+            boolean emptyTitle = titleView == null
+                    || !(titleView instanceof TextView)
+                    || ((TextView) titleView).getText().length() == 0;
+            if (emptyTitle && titleView != null) titleView.setVisibility(View.GONE);
             int dividerId = dialog.getContext().getResources()
                     .getIdentifier("titleDivider", "id", "android");
             if (dividerId != 0) {
                 View divider = dialog.findViewById(dividerId);
-                if (divider != null) divider.setBackgroundColor(Theme.LINE[0]);
+                if (divider != null) {
+                    if (emptyTitle) divider.setVisibility(View.GONE);
+                    else divider.setBackgroundColor(Theme.LINE[0]);
+                }
             }
             View decor = dialog.getWindow() == null ? null
                     : dialog.getWindow().getDecorView();
