@@ -252,8 +252,8 @@ class _AboutInfoCard extends StatelessWidget {
           _InfoRow(
             icon: LucideIcons.code_xml,
             title: '源代码',
-            subtitle: 'github.com/zhangqingi/pearead',
-            onTap: () => _launchExternalUrl(context, 'https://github.com/zhangqingi/pearead'),
+            subtitle: 'github.com/qingeweb/pearead',
+            onTap: () => _launchExternalUrl(context, 'https://github.com/qingeweb/pearead'),
           ),
         ];
         if (classic) return SettingsGroupCard(children: rows);
