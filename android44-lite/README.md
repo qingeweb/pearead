@@ -281,3 +281,4 @@ android44-lite/
 - 移除书城内部 GridView 的误报到底自动翻页，修复封面反复解码/重绑。
 - 备份导入页 WebDAV 卡片副标题去掉「（密码已隐藏）」。
 - 产物 `releases/梨子阅读-0.28.3-lite.apk`，versionCode=40 / versionName=0.28.3，签名 `cdd3bc7e...`。
+
