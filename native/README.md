@@ -87,3 +87,4 @@ AES 对照使用 NIST 向量和 Node/OpenSSL；MP4 对照由 Node 独立加密�
 FFmpeg 测试比较解密前后的每个 H.264/H.265 视频帧和 AAC 音频帧。
 Linux/JDK 测试通过 `-Xcheck:jni` 执行真实 JNI 库，覆盖并发关闭和请求释放；Windows 会明确跳过它。
 [GitHub Actions](../.github/workflows/native-crypto.yml) 自动执行这两组 Linux 验证。
+
