@@ -1,6 +1,7 @@
 package com.pearead.lite;
 
 import android.app.Activity;
+import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -12,6 +13,7 @@ import android.webkit.DownloadListener;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -181,8 +183,15 @@ final class LanzouUpdate {
         return sb.toString();
     }
 
-    private static Map<String, String> headers(String... kv) {
+    private static Map<String, String> browserHeaders(String... kv) {
         Map<String, String> h = CloudNet.headers(kv);
+        // 蓝奏云下载风控会校验浏览器语言头；缺失时直链返回「网络异常，需要验证后下载」页面。
+        if (!h.containsKey("Accept-Language")) h.put("Accept-Language", "zh-CN,zh;q=0.9");
+        return h;
+    }
+
+    private static Map<String, String> headers(String... kv) {
+        Map<String, String> h = browserHeaders(kv);
         String c = cookieHeader();
         if (c != null) h.put("Cookie", c);
         return h;
@@ -291,7 +300,11 @@ final class LanzouUpdate {
                 "User-Agent", DESKTOP_UA, "Referer", iframeUrl,
                 "X-Requested-With", "XMLHttpRequest",
                 "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
-        JSONObject payload = new JSONObject(resp.text());
+        String raw = resp.text();
+        android.util.Log.i("LanzouUpdate", "ajaxfiles status=" + resp.status
+                + " len=" + (resp.body == null ? -1 : resp.body.length)
+                + " head=" + raw.substring(0, Math.min(120, raw.length())).replace('\n', ' '));
+        JSONObject payload = new JSONObject(raw);
         String url = payload.optString("url", "");
         if (url.length() == 0) return new ArrayList<String>();
         String dom = payload.optString("dom", "");
@@ -343,13 +356,28 @@ final class LanzouUpdate {
         return String.format("%02x%02x", r.body[0] & 0xff, r.body[1] & 0xff);
     }
 
-    /** 应用内下载并调起安装；返回 null 表示已调起安装，否则返回错误说明。 */
-    static String installApk(final Context ctx, final Result result) {
-        return installApk(ctx, result, null);
+    private static void logHtml(CloudNet.Response r) {
+        try {
+            String t = r == null ? "" : r.text();
+            if (t.length() > 0) {
+                android.util.Log.i("LanzouUpdate", "html=" + t.substring(0, Math.min(360, t.length()))
+                        .replace('\n', ' ').replace('\r', ' '));
+            }
+        } catch (Exception ignored) {}
     }
 
-    static String installApk(final Context ctx, final Result result,
-                             final CloudNet.ProgressListener listener) {
+    static final class DownloadResult {
+        final File file;
+        final String error;
+        DownloadResult(File file, String error) {
+            this.file = file;
+            this.error = error;
+        }
+    }
+
+    /** 后台线程调用：解析并下载更新包，不触碰 UI，也不拉起安装界面。 */
+    static DownloadResult downloadToFile(final Context ctx, final Result result,
+                                         final CloudNet.ProgressListener listener) {
         final String safe = result.installName().replaceAll("[\\\\/:*?\"<>|]", "_");
         File dir = new File(ctx.getExternalFilesDir(null), "updates");
         if (!dir.exists()) dir.mkdirs();
@@ -358,27 +386,28 @@ final class LanzouUpdate {
         try {
             candidates = downloadCandidates(result);
         } catch (Exception e) {
-            android.util.Log.w("LanzouUpdate", "resolve failed: " + CloudNet.safeError(e));
-            return "下载地址解析失败：" + CloudNet.safeError(e);
+            android.util.Log.e("LanzouUpdate", "resolve failed: " + e.getClass().getSimpleName(), e);
+            return new DownloadResult(null, "下载地址解析失败：" + CloudNet.safeError(e));
         }
         if (candidates.isEmpty()) {
             android.util.Log.w("LanzouUpdate", "no download candidates");
-            return "未返回下载地址";
+            return new DownloadResult(null, "未返回下载地址");
         }
         for (String url : candidates) {
             try {
                 // 真实 APK 直链无需 Cookie；带上分享页风控 Cookie 反而可能触发「网络异常」验证页。
                 CloudNet.Response resp = CloudNet.request("GET", url,
-                        CloudNet.headers("User-Agent", DESKTOP_UA, "Referer", BASE + "/",
+                        browserHeaders("User-Agent", DESKTOP_UA, "Referer", BASE + "/",
                                 "Accept", "*/*", "Accept-Encoding", "identity"),
                         null, 20 * 1024 * 1024, listener);
-                android.util.Log.i("LanzouUpdate", "download status="
+                android.util.Log.i("LanzouUpdate", "download url=" + url + " status="
                         + (resp == null ? -1 : resp.status) + " len="
                         + (resp == null || resp.body == null ? -1 : resp.body.length)
                         + " head=" + headHex(resp));
+                if (!isApk(resp)) logHtml(resp);
                 if (isApk(resp)) {
-                    writeAndInstall(ctx, out, resp);
-                    return null;
+                    writeApk(out, resp);
+                    return new DownloadResult(out, null);
                 }
                 captureCookies(resp);
                 // 备用下载域名可能返回阿里云盾 acw_sc__v2 挑战页；解出 Cookie 后重试一次。
@@ -391,8 +420,8 @@ final class LanzouUpdate {
                                     "Accept", "*/*", "Accept-Encoding", "identity"),
                             null, 20 * 1024 * 1024, listener);
                     if (isApk(retry)) {
-                        writeAndInstall(ctx, out, retry);
-                        return null;
+                        writeApk(out, retry);
+                        return new DownloadResult(out, null);
                     }
                     resp = retry;
                 }
@@ -401,19 +430,72 @@ final class LanzouUpdate {
                             headers("User-Agent", DESKTOP_UA, "Referer", url),
                             null, 20 * 1024 * 1024, listener);
                     if (!isApk(apk)) continue;
-                    writeAndInstall(ctx, out, apk);
-                    return null;
+                    writeApk(out, apk);
+                    return new DownloadResult(out, null);
                 }
             } catch (Exception e) {
                 android.util.Log.w("LanzouUpdate", "download failed: " + CloudNet.safeError(e));
                 if (out.exists()) out.delete();
             }
         }
-        return "需要人机验证或下载地址失效";
+        return new DownloadResult(null, "需要人机验证或下载地址失效");
     }
 
-    private static void writeAndInstall(Context ctx, File out, CloudNet.Response resp)
-            throws Exception {
+    /** 应用内下载并调起安装；返回 null 表示已调起安装，否则返回错误说明。 */
+    static String installApk(final Context ctx, final Result result) {
+        return installApk(ctx, result, null);
+    }
+
+    static String installApk(final Context ctx, final Result result,
+                             final CloudNet.ProgressListener listener) {
+        DownloadResult r = downloadToFile(ctx, result, listener);
+        if (r.error == null) installIntent(ctx, r.file);
+        return r.error;
+    }
+
+    /** UI 线程调用：后台下载更新包，主线程展示进度、调起安装或提示失败。 */
+    static void installApkAsync(final Activity act, final Result result) {
+        final ProgressDialog pd = new ProgressDialog(act);
+        pd.setMessage("正在下载 lite 更新包…");
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        pd.show();
+        final Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final DownloadResult downloaded = downloadToFile(act, result,
+                        new CloudNet.ProgressListener() {
+                            @Override public void onProgress(final int received, final int total) {
+                                ui.post(new Runnable() {
+                                    @Override public void run() {
+                                        try {
+                                            if (total > 0) {
+                                                pd.setProgress((int) (received * 100L / total));
+                                            }
+                                        } catch (Exception ignored) {}
+                                    }
+                                });
+                            }
+                        });
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        try { pd.dismiss(); } catch (Exception ignored) {}
+                        if (act.isFinishing()) return;
+                        if (downloaded.error == null) {
+                            installIntent(act, downloaded.file);
+                        } else {
+                            Toast.makeText(act, "更新下载失败：" + downloaded.error,
+                                    Toast.LENGTH_LONG).show();
+                            startWebViewFallback(act, result, null);
+                        }
+                    }
+                });
+            }
+        }, "lanzou-download").start();
+    }
+
+    private static void writeApk(File out, CloudNet.Response resp) throws Exception {
         FileOutputStream fos = new FileOutputStream(out);
         try {
             fos.write(resp.body);
@@ -421,7 +503,6 @@ final class LanzouUpdate {
         } finally {
             fos.close();
         }
-        installIntent(ctx, out);
     }
 
     private static void installIntent(Context ctx, File out) {
@@ -550,6 +631,7 @@ final class LanzouUpdate {
             conn.setReadTimeout(45000);
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Referer", BASE + "/");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
             String cookies = CookieManager.getInstance().getCookie(url);
             if (cookies != null && cookies.length() > 0) {
                 conn.setRequestProperty("Cookie", cookies);
