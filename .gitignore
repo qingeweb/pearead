@@ -121,7 +121,7 @@ _sessionzip/
 /.github/wechat.png
 /.github/contributors.svg
 /.github/FUNDING.yml
-/.github/workflows/contributors.yml
+/.github/workflows/
 
 # 本地 WebDAV/同步调试数据与探针，含个人书架记录，不随源码分发
 /android44-lite/test_webdav/
