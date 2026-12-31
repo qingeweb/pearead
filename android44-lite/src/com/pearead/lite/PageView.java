@@ -131,17 +131,12 @@ final class PageView extends View {
         }
         // 正文与页眉页脚必须用同一个字体，否则同一页里会出现两套字形，
         // 看起来就是「有的字大有的字小、有的行偏粗」。
-        textPaint.setFakeBoldText(false);
-        if (bold) {
-            try {
-                textPaint.setTypeface(Typeface.create(face, Typeface.BOLD));
-            } catch (Exception e) {
-                textPaint.setTypeface(face);
-                textPaint.setFakeBoldText(true);
-            }
-        } else {
-            textPaint.setTypeface(face);
-        }
+        // Android 4.4 上 Typeface.create(自定义字体文件, BOLD) 不会生成粗体变体，
+        // 因此自定义字体必须走 Paint.setFakeBoldText 合成加粗；系统字体直接用 DEFAULT_BOLD。
+        boolean customFont = fontPath != null && fontPath.length() > 0;
+        textPaint.setTypeface(!customFont && bold
+                ? Typeface.defaultFromStyle(Typeface.BOLD) : face);
+        textPaint.setFakeBoldText(customFont && bold);
         hintPaint.setTypeface(face);
         invalidate();
     }
