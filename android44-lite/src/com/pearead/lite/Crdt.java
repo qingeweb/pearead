@@ -1,8 +1,13 @@
 package com.pearead.lite;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.security.MessageDigest;
@@ -11,6 +16,7 @@ import java.security.SecureRandom;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -33,6 +39,10 @@ final class Crdt {
 
     static final String ACTOR_PATTERN = "[a-f0-9]{32}";
     static final String SLOT_PATTERN = "[a-f0-9]{32}\\.[ab]\\.json";
+    /** 与主程序 sync_document.dart 的 _vector 上限一致（512），避免主程序历史设备槽被 64 上限误拒。 */
+    static final int MAX_VECTOR = 512;
+    /** 与主程序 sync_document.dart 的 frontier 上限一致（256），避免主程序快照被 64 上限拒收。 */
+    static final int MAX_FRONTIER = 256;
     static final long MAX_COUNTER = 9007199254740991L;
     static final long MAX_WALL = 8640000000000000L;
 
@@ -58,6 +68,14 @@ final class Crdt {
         }
         int capacity = (int) Math.min(1 << 24, Math.max(4096, versions * 160L + recKeys.length * 96L + actorKeys.length * 48L));
         StringBuilder b = new StringBuilder(capacity);
+        // seen 通常只有 1~2 个键，预计算带引号的 actor 键，按 seen 自身排序输出，
+        // 替代每个版本遍历全部 67 个 actorKey 做 HashMap.get（2 万版本省 130 万次查找）。
+        String[] quotedActors = new String[actorKeys.length];
+        for (int a = 0; a < actorKeys.length; a++) {
+            StringBuilder q = new StringBuilder(actorKeys[a].length() + 2);
+            quote(q, actorKeys[a]);
+            quotedActors[a] = q.toString();
+        }
         b.append("{\"records\":{");
         for (int r = 0; r < recKeys.length; r++) {
             if (r > 0) b.append(',');
@@ -70,29 +88,29 @@ final class Crdt {
                 b.append("{\"actor\":");
                 quote(b, v.actor);
                 b.append(",\"counter\":").append(v.counter).append(",\"seen\":");
+                String[] seenKeys = v.seen.keySet().toArray(new String[v.seen.size()]);
+                int[] seenIdx = new int[seenKeys.length];
                 boolean seenInVector = true;
-                for (String sk : v.seen.keySet()) {
-                    if (java.util.Arrays.binarySearch(actorKeys, sk) < 0) {
-                        seenInVector = false;
-                        break;
-                    }
+                for (int k = 0; k < seenKeys.length; k++) {
+                    seenIdx[k] = java.util.Arrays.binarySearch(actorKeys, seenKeys[k]);
+                    if (seenIdx[k] < 0) seenInVector = false;
                 }
                 if (seenInVector) {
+                    java.util.Arrays.sort(seenIdx);
                     b.append('{');
-                    int written = 0;
-                    for (int a = 0; a < actorKeys.length; a++) {
-                        Long c = v.seen.get(actorKeys[a]);
-                        if (c == null) continue;
-                        if (written++ > 0) b.append(',');
-                        quote(b, actorKeys[a]);
-                        b.append(':').append(c.longValue());
+                    for (int k = 0; k < seenIdx.length; k++) {
+                        if (k > 0) b.append(',');
+                        b.append(quotedActors[seenIdx[k]]).append(':')
+                                .append(v.seen.get(actorKeys[seenIdx[k]]).longValue());
                     }
+                    b.append('}');
                 } else {
                     // 云端残留 seen 含 vector 之外的键时退回通用有序序列化，保证字节一致
                     writeSorted(b, v.seen);
                 }
                 b.append("},\"value\":");
-                writeSorted(b, v.value);
+                if (v.valueJson != null) b.append(strOf(v.valueJson));
+                else writeSorted(b, v.value);
                 b.append(",\"wall\":").append(v.wall).append('}');
             }
             b.append(']');
@@ -225,6 +243,14 @@ final class Crdt {
             return s.getBytes("UTF-8");
         } catch (UnsupportedEncodingException e) {
             return s.getBytes();
+        }
+    }
+
+    private static String strOf(byte[] b) {
+        try {
+            return new String(b, "UTF-8");
+        } catch (UnsupportedEncodingException e) {
+            return new String(b);
         }
     }
 
@@ -472,7 +498,9 @@ final class Crdt {
         final long counter;
         final long wall;
         final Map<String, Long> seen;
-        final Map<String, Object> value; // null = tombstone
+        Map<String, Object> value; // null 且 valueJson==null = tombstone
+        /** 二进制缓存延迟解析的规范 value JSON；仅在 visible()/比较时按需解析。 */
+        byte[] valueJson;
 
         Version(String actor, long counter, long wall, Map<String, Long> seen,
                 Map<String, Object> value) {
@@ -481,6 +509,26 @@ final class Crdt {
             this.wall = wall;
             this.seen = seen;
             this.value = value;
+        }
+
+        boolean deleted() {
+            return value == null && valueJson == null;
+        }
+
+        Map<String, Object> value() {
+            if (valueJson != null) {
+                try {
+                    value = LiteJson.asObject(LiteJson.parse(strOf(valueJson)));
+                } catch (LiteJson.ParseException ignored) {
+                    value = null;
+                }
+                valueJson = null;
+            }
+            return value;
+        }
+
+        byte[] canonicalValue() {
+            return valueJson != null ? valueJson : utf8(syncJson(value));
         }
 
         String dot() {
@@ -498,7 +546,7 @@ final class Crdt {
             m.put("counter", counter);
             m.put("wall", wall);
             m.put("seen", new LinkedHashMap<String, Object>(seen));
-            m.put("value", value);
+            m.put("value", value());
             return m;
         }
 
@@ -535,7 +583,7 @@ final class Crdt {
         Map<String, Long> out = new HashMap<String, Long>();
         if (o == null) return out;
         Map<String, Object> m = LiteJson.asObject(o);
-        if (m == null || m.size() > 64) throw new LiteJson.ParseException("vector 非法");
+        if (m == null || m.size() > MAX_VECTOR) throw new LiteJson.ParseException("vector 非法");
         for (Map.Entry<String, Object> e : m.entrySet()) {
             if (!isActor(e.getKey()) || !(e.getValue() instanceof Number)) {
                 throw new LiteJson.ParseException("vector 条目非法");
@@ -553,7 +601,7 @@ final class Crdt {
 
         void change(String key, Map<String, Object> value, String actor, long wall) {
             if (!isActor(actor)) throw new IllegalArgumentException("actor");
-            if ((!vector.containsKey(actor) && vector.size() >= 64) ||
+            if ((!vector.containsKey(actor) && vector.size() >= MAX_VECTOR) ||
                     (counter(actor) >= MAX_COUNTER)) {
                 throw new IllegalStateException("vector 满");
             }
@@ -591,7 +639,7 @@ final class Crdt {
                     nextVector.put(e.getKey(), e.getValue());
                 }
             }
-            if (nextVector.size() > 64) throw new LiteJson.ParseException("设备过多");
+            if (nextVector.size() > MAX_VECTOR) throw new LiteJson.ParseException("设备过多");
             for (Map.Entry<String, List<Version>> e : other.records.entrySet()) {
                 List<Version> all = new ArrayList<Version>();
                 List<Version> existing = records.get(e.getKey());
@@ -628,7 +676,7 @@ final class Crdt {
                     // Version.fromJson 保证 seen[actor] < counter，故 maxSeen 命中必来自其它版本
                     if (seen == null || seen < v.counter) frontier.add(v);
                 }
-                if (frontier.size() > 64) throw new LiteJson.ParseException("并发版本过多");
+                if (frontier.size() > MAX_FRONTIER) throw new LiteJson.ParseException("并发版本过多");
                 Collections.sort(frontier, new Comparator<Version>() {
                     @Override public int compare(Version a, Version b) {
                         return a.dot().compareTo(b.dot());
@@ -650,7 +698,8 @@ final class Crdt {
             if (a == b) return true;
             if (a.wall != b.wall || a.counter != b.counter
                     || !a.actor.equals(b.actor)) return false;
-            return sameMap(a.seen, b.seen) && sameMap(a.value, b.value);
+            return sameMap(a.seen, b.seen)
+                    && Arrays.equals(a.canonicalValue(), b.canonicalValue());
         }
 
         private static boolean sameMap(Map<String, ?> a, Map<String, ?> b) {
@@ -678,7 +727,7 @@ final class Crdt {
                 List<Version> vs = e.getValue();
                 if (vs == null || vs.isEmpty()) continue;
                 boolean deleted = false;
-                for (Version v : vs) if (v.value == null) { deleted = true; break; }
+                for (Version v : vs) if (v.deleted()) { deleted = true; break; }
                 if (deleted) continue;
                 Version best = vs.get(0);
                 for (Version v : vs) {
@@ -686,9 +735,123 @@ final class Crdt {
                         best = v;
                     }
                 }
-                out.put(e.getKey(), best.value);
+                out.put(e.getKey(), best.value());
             }
             return out;
+        }
+
+        /** 与主程序 SyncDocument.pruneStaleActors 一致：清理不再被任何记录引用的历史设备计数，
+         *  既防止 vector 撑爆，也缩小合并缓存与后续序列化体积。 */
+        void pruneStaleActors(String keepActor) {
+            java.util.Set<String> used = new java.util.HashSet<String>();
+            if (keepActor != null) used.add(keepActor);
+            for (List<Version> versions : records.values()) {
+                for (Version v : versions) {
+                    used.add(v.actor);
+                    used.addAll(v.seen.keySet());
+                }
+            }
+            vector.keySet().retainAll(used);
+        }
+
+        private static final byte[] CACHE_MAGIC = new byte[]{'P', 'R', 'C', 'D', 'T', '0', '1'};
+
+        private static void writeStr(DataOutputStream out, String s) throws IOException {
+            byte[] b = s == null ? new byte[0] : utf8(s);
+            out.writeInt(b.length);
+            out.write(b);
+        }
+
+        private static String readStr(DataInputStream in) throws IOException {
+            int len = in.readInt();
+            if (len < 0 || len > (1 << 24)) throw new IOException("字符串长度非法");
+            byte[] b = new byte[len];
+            in.readFully(b);
+            return new String(b, "UTF-8");
+        }
+
+        /** 合并缓存二进制写盘：避免低配机上每次同步解析 9MB+ JSON（5s+）。 */
+        void writeBinary(OutputStream os) throws IOException {
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(os, 65536));
+            out.write(CACHE_MAGIC);
+            out.writeInt(vector.size());
+            for (Map.Entry<String, Long> e : vector.entrySet()) {
+                writeStr(out, e.getKey());
+                out.writeLong(e.getValue());
+            }
+            out.writeInt(records.size());
+            for (Map.Entry<String, List<Version>> e : records.entrySet()) {
+                writeStr(out, e.getKey());
+                List<Version> vs = e.getValue();
+                out.writeInt(vs.size());
+                for (Version v : vs) {
+                    writeStr(out, v.actor);
+                    out.writeLong(v.counter);
+                    out.writeLong(v.wall);
+                    out.writeInt(v.seen.size());
+                    for (Map.Entry<String, Long> se : v.seen.entrySet()) {
+                        writeStr(out, se.getKey());
+                        out.writeLong(se.getValue());
+                    }
+                    if (v.deleted()) {
+                        out.writeInt(-1);
+                    } else {
+                        byte[] vb = v.canonicalValue();
+                        out.writeInt(vb.length);
+                        out.write(vb);
+                    }
+                }
+            }
+            out.flush();
+        }
+
+        /** 与 writeBinary 对称的读盘；损坏/版本不符抛 IOException，由调用方回退旧 JSON 缓存。 */
+        static Document readBinary(InputStream is) throws IOException {
+            DataInputStream in = new DataInputStream(new BufferedInputStream(is, 65536));
+            byte[] magic = new byte[CACHE_MAGIC.length];
+            in.readFully(magic);
+            if (!Arrays.equals(magic, CACHE_MAGIC)) throw new IOException("缓存格式不符");
+            Document d = new Document();
+            long versions = 0, seenEntries = 0, valueBytes = 0;
+            int vn = in.readInt();
+            if (vn < 0 || vn > MAX_VECTOR) throw new IOException("vector 数量非法");
+            for (int i = 0; i < vn; i++) d.vector.put(readStr(in), in.readLong());
+            int rn = in.readInt();
+            if (rn < 0 || rn > (1 << 20)) throw new IOException("记录数量非法");
+            for (int i = 0; i < rn; i++) {
+                String key = readStr(in);
+                int cnt = in.readInt();
+                if (cnt < 1 || cnt > MAX_FRONTIER) throw new IOException("版本数量非法");
+                List<Version> vs = new ArrayList<Version>(cnt);
+                for (int j = 0; j < cnt; j++) {
+                    String actor = readStr(in);
+                    long counter = in.readLong();
+                    long wall = in.readLong();
+                    int sn = in.readInt();
+                    if (sn < 0 || sn > MAX_VECTOR) throw new IOException("seen 数量非法");
+                    Map<String, Long> seen = new HashMap<String, Long>();
+                    for (int k = 0; k < sn; k++) seen.put(readStr(in), in.readLong());
+                    int vl = in.readInt();
+                    if (vl >= 0) {
+                        if (vl > (1 << 22)) throw new IOException("value 过大");
+                        byte[] vb = new byte[vl];
+                        in.readFully(vb);
+                        valueBytes += vl;
+                        // 不在此处解析 2 万+ 条历史 value（6MB+），交由 visible() 只解析胜出的 ~400 条
+                        Version lazy = new Version(actor, counter, wall, seen, null);
+                        lazy.valueJson = vb;
+                        vs.add(lazy);
+                    } else {
+                        vs.add(new Version(actor, counter, wall, seen, null));
+                    }
+                    versions++;
+                    seenEntries += sn;
+                }
+                d.records.put(key, vs);
+            }
+            android.util.Log.i("SyncCache", "records=" + rn + " vector=" + vn
+                    + " versions=" + versions + " seen=" + seenEntries + " valueBytes=" + valueBytes);
+            return d;
         }
 
         Map<String, Object> toJson() {
@@ -711,7 +874,7 @@ final class Crdt {
             if (rec == null) throw new LiteJson.ParseException("records 非法");
             for (Map.Entry<String, Object> e : rec.entrySet()) {
                 List<Object> arr = LiteJson.asArray(e.getValue());
-                if (arr == null || arr.isEmpty() || arr.size() > 64) {
+                if (arr == null || arr.isEmpty() || arr.size() > MAX_FRONTIER) {
                     throw new LiteJson.ParseException("记录数组非法");
                 }
                 List<Version> versions = new ArrayList<Version>();
@@ -777,7 +940,10 @@ final class Crdt {
                 }
                 ByteArrayOutputStream bos =
                         new ByteArrayOutputStream(Math.min(65536, (int) (bodyLen / 8 + 128)));
-                GZIPOutputStream gz = new GZIPOutputStream(bos, 8192);
+                // 低配机用最快压缩级别：8MB 快照压缩从 ~1.9s 降到 ~0.6s，体积仅略增。
+                GZIPOutputStream gz = new GZIPOutputStream(bos, 8192) {
+                    { def.setLevel(java.util.zip.Deflater.BEST_SPEED); }
+                };
                 long plainLen;
                 try {
                     plainLen = writeOuter(gz, device, documentJson, sequence, hash);
