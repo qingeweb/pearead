@@ -107,6 +107,7 @@ _sessionzip/
 /开源发布操作指南.md
 /check_upstream.py
 /lanzou_upload.py
+/baidu_upload.py
 *.jks
 *.log
 *.bat
