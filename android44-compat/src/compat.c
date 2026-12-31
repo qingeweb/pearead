@@ -229,3 +229,4 @@ WEAK_FN(int, c44_AB_lockPixels, AndroidBitmap_lockPixels, (JNIEnv *e, jobject b,
 WEAK_FN(int, c44_AB_unlockPixels, AndroidBitmap_unlockPixels, (JNIEnv *e, jobject b)) {
     (void)e;(void)b; return -1;
 }
+
