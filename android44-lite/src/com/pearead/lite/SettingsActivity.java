@@ -205,11 +205,7 @@ public class SettingsActivity extends Activity {
                             final LanzouUpdate.Result target = status.liteResult;
                             d.setPositiveButton("下载安装", new DialogInterface.OnClickListener() {
                                 @Override public void onClick(DialogInterface dialog, int which) {
-                                    String err = LanzouUpdate.installApk(
-                                            SettingsActivity.this, target);
-                                    Toast.makeText(SettingsActivity.this,
-                                            err == null ? "已开始下载安装" : err,
-                                            Toast.LENGTH_LONG).show();
+                                    LanzouUpdate.installApkAsync(SettingsActivity.this, target);
                                 }
                             });
                         }
