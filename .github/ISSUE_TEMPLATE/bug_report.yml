@@ -6,9 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        报告前请先确认：已更新到[百度网盘](https://pan.baidu.com/s/1dp3OW2r_tYhsibbmsb1IzA)（提取码 `6666`）或 [GitHub Releases](https://github.com/zhangqingi/pearead/releases) 的最新版本，并在已有 issue 里搜过同样的问题。
+        报告前请先确认：已更新到[百度网盘](https://pan.baidu.com/s/1dp3OW2r_tYhsibbmsb1IzA)（提取码 `6666`）或 [GitHub Releases](https://github.com/qingeweb/pearead/releases) 的最新版本，并在已有 issue 里搜过同样的问题。
 
-        产品边界与不做的功能见 [CONTRIBUTING.md](https://github.com/zhangqingi/pearead/blob/master/CONTRIBUTING.md)。
+        产品边界与不做的功能见 [CONTRIBUTING.md](https://github.com/qingeweb/pearead/blob/main/CONTRIBUTING.md)。
 
         请勿提交手机号、验证码、二维码、Cookie、Token、设备唯一标识等敏感信息；截图、录屏和日志请先打码。
 
