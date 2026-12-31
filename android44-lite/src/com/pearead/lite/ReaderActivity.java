@@ -280,11 +280,12 @@ public class ReaderActivity extends Activity {
     }
 
     private void applyStyle() {
-        int mh = dp(prefs.marginH()), mv = dp(prefs.marginV());
-        // 顶栏上移后底部约 4+6+6+48=64dp；paddingTop 撑到顶栏底部，正文紧接其后，
-        // PageView 内不再重复留 headerPx，避免顶栏到正文之间出现大块空白。
-        int topPad = mv + dp(64);
-        pageView.setPadding(mh, topPad, mh, mv);
+        int mh = dp(prefs.marginH());
+        // 顶栏底部约 64dp，正文起点取 60dp 贴近顶栏（原 64dp+marginV 偏大）；
+        // 上/下边距独立可调，默认上 0、下 16dp，解决原来上大下小的问题。
+        int topPad = dp(60) + dp(prefs.marginTop());
+        int bottomPad = dp(prefs.marginBottom());
+        pageView.setPadding(mh, topPad, mh, bottomPad);
         pageView.applyStyle(prefs.themeIndex(), prefs.textSize(), prefs.lineSpacing(),
                 prefs.paragraphSpacing(), prefs.fontPath(), prefs.showHeader(),
                 prefs.showFooter(), prefs.tapZones(), prefs.boldText(),
@@ -965,28 +966,42 @@ public class ReaderActivity extends Activity {
                         applyStyleAndKeepPosition();
                     }
                 });
-        checkRow(root, "字体加粗", prefs.boldText(),
+        stepRow(root, "上边距", prefs.marginTop(), 0f, 80f, 2f, " px", 0,
+                new FloatConsumer() {
+                    @Override public void accept(float v) {
+                        prefs.setMarginTop((int) v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        stepRow(root, "下边距", prefs.marginBottom(), 0f, 80f, 2f, " px", 0,
+                new FloatConsumer() {
+                    @Override public void accept(float v) {
+                        prefs.setMarginBottom((int) v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        toggleRow(root, "字体加粗", prefs.boldText(),
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override public void onCheckedChanged(CompoundButton b, boolean v) {
                         prefs.setBoldText(v);
                         applyStyleAndKeepPosition();
                     }
                 });
-        checkRow(root, "首行缩进", prefs.firstLineIndent(),
+        toggleRow(root, "首行缩进", prefs.firstLineIndent(),
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override public void onCheckedChanged(CompoundButton b, boolean v) {
                         prefs.setFirstLineIndent(v);
                         applyStyleAndKeepPosition();
                     }
                 });
-        checkRow(root, "两端对齐", prefs.justifyText(),
+        toggleRow(root, "两端对齐", prefs.justifyText(),
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override public void onCheckedChanged(CompoundButton b, boolean v) {
                         prefs.setJustifyText(v);
                         applyStyleAndKeepPosition();
                     }
                 });
-        checkRow(root, "底部状态栏", prefs.showReaderStatus(),
+        toggleRow(root, "底部状态栏", prefs.showReaderStatus(),
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override public void onCheckedChanged(CompoundButton b, boolean v) {
                         prefs.setShowReaderStatus(v);
@@ -1084,17 +1099,46 @@ public class ReaderActivity extends Activity {
         return val;
     }
 
-    private void checkRow(LinearLayout parent, String label, boolean checked,
-                          CompoundButton.OnCheckedChangeListener listener) {
-        CheckBox c = new CheckBox(this);
-        c.setText(label);
-        InkUI.setSp(c, 14);
-        c.setTextColor(Theme.TEXT[0]);
-        c.setChecked(checked);
-        c.setPadding(dp(6), dp(2), dp(6), dp(2));
-        c.setOnCheckedChangeListener(listener);
-        parent.addView(c, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    /** 按钮开关行：整行可点、开=黑底白字、关=白底黑框，替代过小的复选框。 */
+    private void toggleRow(LinearLayout parent, final String label, boolean checked,
+                           final CompoundButton.OnCheckedChangeListener listener) {
+        final Button b = new Button(this);
+        b.setTag("keep_inverse");
+        b.setFocusable(false);
+        InkUI.setSp(b, 15);
+        b.setMinHeight(dp(42));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        final boolean[] on = {checked};
+        final Runnable refresh = new Runnable() {
+            @Override public void run() {
+                android.graphics.drawable.GradientDrawable d =
+                        new android.graphics.drawable.GradientDrawable();
+                d.setCornerRadius(dp(10));
+                if (on[0]) {
+                    d.setColor(Theme.TEXT[0]);
+                    d.setStroke(1, Theme.TEXT[0]);
+                    b.setTextColor(Theme.BG[0]);
+                } else {
+                    d.setColor(Theme.BG[0]);
+                    d.setStroke(1, Theme.LINE[0]);
+                    b.setTextColor(Theme.TEXT[0]);
+                }
+                b.setBackgroundDrawable(d);
+                b.setText(label + "    " + (on[0] ? "开" : "关"));
+            }
+        };
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                on[0] = !on[0];
+                refresh.run();
+                listener.onCheckedChanged(null, on[0]);
+            }
+        });
+        refresh.run();
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        parent.addView(b, lp);
     }
 
     private String bookKey() {
