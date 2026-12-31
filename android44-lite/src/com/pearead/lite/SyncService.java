@@ -45,7 +45,9 @@ final class SyncService {
     private static final String K_PUBLISHED_SHELF_SIZE = "crdt_published_shelf_size_v1"; // 上次写回时的书架数量
     private static final String K_INDEX_HASH = "crdt_index_hash_v1"; // 可读清单指纹
     private static final String K_LAST_PRUNE = "crdt_last_prune_v1"; // 历史槽清理节流时间戳
-    private static final String MERGED_CACHE = "crdt_merged_cache.json"; // 合并后 CRDT 文档本地缓存
+    private static final String K_BAD_SLOT = "crdt_bad_slot_v1_"; // 格式长期不兼容槽的连续失败次数
+    private static final String MERGED_CACHE = "crdt_merged_cache.bin"; // 合并后 CRDT 文档二进制缓存
+    private static final String LEGACY_CACHE = "crdt_merged_cache.json"; // 旧 JSON 缓存（迁移用）
     // 缓存落盘（~1.2MB 序列化 + eMMC 写入，单核上 2s+）与同步主线程解耦：
     // 同步结果已导入且云端已一致，缓存只影响下次同步是否增量，放后台单线程顺序写。
     private static final Object CACHE_LOCK = new Object();
@@ -156,21 +158,43 @@ final class SyncService {
         return out;
     }
 
-    /** 读取上次合并后的 CRDT 文档缓存；缺失/损坏返回 null（退回全量读取）。 */
+    /** 读取上次合并后的 CRDT 文档缓存；二进制优先，兼容旧 JSON 缓存，缺失/损坏返回 null。 */
     private Crdt.Document loadMergedCache() {
         synchronized (CACHE_LOCK) {
+            long t0 = System.currentTimeMillis();
+            java.io.File f = context.getFileStreamPath(MERGED_CACHE);
+            if (f != null && f.exists()) {
+                try {
+                    java.io.FileInputStream in = new java.io.FileInputStream(f);
+                    Crdt.Document doc;
+                    try { doc = Crdt.Document.readBinary(in); }
+                    finally { in.close(); }
+                    Log.i(TAG, "缓存载入明细(二进制) 大小=" + f.length()
+                            + " 耗时=" + (System.currentTimeMillis() - t0) + "ms");
+                    return doc;
+                } catch (Exception e) {
+                    Log.w(TAG, "二进制合并缓存不可用，尝试旧 JSON: " + e.getMessage());
+                }
+            }
+            java.io.File legacy = context.getFileStreamPath(LEGACY_CACHE);
+            if (legacy == null || !legacy.exists()) return null;
             try {
-                java.io.File f = context.getFileStreamPath(MERGED_CACHE);
-                if (f == null || !f.exists()) return null;
-                java.io.FileInputStream in = new java.io.FileInputStream(f);
-                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                java.io.FileInputStream in = new java.io.FileInputStream(legacy);
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream((int) legacy.length());
                 try {
                     byte[] buf = new byte[16384];
                     int n;
                     while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
                 } finally { in.close(); }
-                return Crdt.Document.fromJson(
+                Crdt.Document doc = Crdt.Document.fromJson(
                         LiteJson.asObject(LiteJson.parse(new String(bos.toByteArray(), "UTF-8"))));
+                Log.i(TAG, "缓存载入明细(旧JSON) 大小=" + legacy.length()
+                        + " 耗时=" + (System.currentTimeMillis() - t0) + "ms");
+                final Crdt.Document migrated = doc;
+                CACHE_WRITER.execute(new Runnable() {
+                    @Override public void run() { saveMergedCache(migrated, loadEtags()); }
+                });
+                return doc;
             } catch (Exception e) {
                 Log.w(TAG, "合并缓存不可用，退回全量读取: " + e.getMessage());
                 return null;
@@ -179,20 +203,18 @@ final class SyncService {
     }
 
     private void saveMergedCache(Crdt.Document doc, Map<String, String> etags) {
-        saveMergedCache(Crdt.syncJson(doc), etags);
-    }
-
-    private void saveMergedCache(String json, Map<String, String> etags) {
         synchronized (CACHE_LOCK) {
             try {
                 // 临时文件写完后同目录 rename 原子替换，避免进程被杀留下半截缓存导致下次全量重读
                 java.io.File tmp = context.getFileStreamPath(MERGED_CACHE + ".tmp");
                 java.io.FileOutputStream out = new java.io.FileOutputStream(tmp);
-                try { out.write(Crdt.utf8(json)); } finally { out.close(); }
+                try { doc.writeBinary(out); } finally { out.close(); }
                 if (!tmp.renameTo(context.getFileStreamPath(MERGED_CACHE))) {
                     Log.w(TAG, "合并缓存替换失败");
                     return;
                 }
+                java.io.File legacy = context.getFileStreamPath(LEGACY_CACHE);
+                if (legacy.exists()) legacy.delete();
                 Map<String, Object> m = new java.util.LinkedHashMap<String, Object>();
                 for (Map.Entry<String, String> e : etags.entrySet()) {
                     if (e.getValue() != null && e.getValue().length() > 0) m.put(e.getKey(), e.getValue());
@@ -350,8 +372,9 @@ final class SyncService {
             java.util.List<Crdt.Version> versions = e.getValue();
             if (versions == null) continue;
             for (Crdt.Version v : versions) {
-                if (v.value == null) continue; // tombstone
-                java.util.Map<String, Object> days = LiteJson.asObject(v.value.get("days"));
+                java.util.Map<String, Object> vmap = v.value();
+                if (vmap == null) continue; // tombstone
+                java.util.Map<String, Object> days = LiteJson.asObject(vmap.get("days"));
                 if (days == null) continue;
                 java.util.Map<String, Integer> acc = byBook.get(bookId);
                 if (acc == null) { acc = new java.util.HashMap<String, Integer>(); byBook.put(bookId, acc); }
@@ -455,7 +478,7 @@ final class SyncService {
         List<Crdt.Version> vs = doc.records.get(key);
         if (vs == null) return false;
         for (Crdt.Version v : vs) {
-            if (actor.equals(v.actor) && sameValue(v.value, value)) return true;
+            if (actor.equals(v.actor) && sameValue(v.value(), value)) return true;
         }
         return false;
     }
@@ -581,13 +604,14 @@ final class SyncService {
             String name = changedNames.get(i);
             byte[] raw = null;
             long tSlot = System.currentTimeMillis();
+            long tGot = tSlot, tDecoded = tSlot;
             try {
                 raw = pool == null ? dav.readBytes(name)
                         : futures.get(name).get(75, java.util.concurrent.TimeUnit.SECONDS);
-                long tGot = System.currentTimeMillis();
+                tGot = System.currentTimeMillis();
                 if (raw == null) continue;
                 Crdt.Slot slot = Crdt.Slot.decode(raw, name);
-                long tDecoded = System.currentTimeMillis();
+                tDecoded = System.currentTimeMillis();
                 if (!incremental) {
                     collectReadingStats(slot.document, statsByBook);
                     if (name.length() >= 32 && !name.substring(0, 32).equals(myActor)) {
@@ -601,18 +625,29 @@ final class SyncService {
                         + (tDecoded - tGot) + "ms 合并=" + (tMerged - tDecoded) + "ms");
                 result.slotsRead++;
                 changedSlots++;
+                String badKey = K_BAD_SLOT + name;
+                if (sp.contains(badKey)) sp.edit().remove(badKey).commit();
             } catch (Exception e) {
-                Log.w(TAG, "skip slot " + name + ": " + e.getMessage());
+                Log.w(TAG, "skip slot " + name + ": " + e.getMessage()
+                        + " GET=" + (tGot - tSlot) + "ms 解码=" + (tDecoded - tGot) + "ms");
                 Throwable cause = (e instanceof java.util.concurrent.ExecutionException)
                         ? e.getCause() : e;
                 if (cause instanceof LiteJson.ParseException) {
-                    nextEtags.remove(name); // 仅网络/格式解析失败才下次重读
+                    // 首次格式失败下次重读；连续两次失败说明该槽长期不兼容，
+                    // 缓存其 ETag 跳过，避免每次同步都白下 1MB+ 再解码十几秒。
+                    String badKey = K_BAD_SLOT + name;
+                    int fails = sp.getInt(badKey, 0) + 1;
+                    sp.edit().putInt(badKey, fails).commit();
+                    if (fails < 2) nextEtags.remove(name);
                 }
             } finally {
                 raw = null;
             }
         }
         if (pool != null) pool.shutdownNow();
+        // 与主程序一致：合并后清理不再被任何记录引用的历史设备向量，
+        // 避免 vector 持续膨胀拖慢缓存载入、指纹序列化与下次合并。
+        merged.pruneStaleActors(myActor);
         long tRead = System.currentTimeMillis();
         Log.i(TAG, "阶段耗时 槽下载+合并=" + (tRead - tDownloadStart)
                 + "ms（变化槽 " + changedNames.size() + "，并发 " + workers + "）");
@@ -926,13 +961,11 @@ final class SyncService {
                 && (skipBackgroundPublish
                     || (result.localChanges == 0 && result.statsWritten == 0));
         if (!cacheUnchanged) {
-            final String readyJson = mergedDocJson;
             final Crdt.Document cacheDoc = merged;
             final Map<String, String> cacheEtags = nextEtags;
             CACHE_WRITER.execute(new Runnable() {
                 @Override public void run() {
-                    saveMergedCache(readyJson != null ? readyJson
-                            : Crdt.syncJson(cacheDoc), cacheEtags);
+                    saveMergedCache(cacheDoc, cacheEtags);
                 }
             });
         }
