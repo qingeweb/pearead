@@ -22,3 +22,4 @@ Security/CoreFoundation frameworks, iconv/zlib and stripping settings. The App
 continues to use `ExternalLibrary.process()`; `.a` files are link inputs, never
 embedded frameworks or bundle resources. iOS cannot import a replacement core
 at runtime. See [IOS.md](../../IOS.md) for unsigned IPA and simulator CI usage.
+
