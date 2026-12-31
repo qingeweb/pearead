@@ -6,9 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        报告前请先确认：已更新到[最新版本](https://github.com/ch6vip/novel-sound/releases/latest)，并在已有 issue 里搜过同样的问题。
+        报告前请先确认：已更新到[蓝奏云最新版本](https://xiuku.lanzoue.com/b03cbndq3i)（提取码 `6666`），并在已有 issue 里搜过同样的问题。
 
-        产品边界与不做的功能见 [CONTRIBUTING.md](https://github.com/ch6vip/novel-sound/blob/master/CONTRIBUTING.md)。
+        产品边界与不做的功能见 [CONTRIBUTING.md](https://github.com/zhangqingi/pearead/blob/master/CONTRIBUTING.md)。
 
         请勿提交手机号、验证码、二维码、Cookie、Token、设备唯一标识等敏感信息；截图、录屏和日志请先打码。
 

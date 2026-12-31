@@ -116,6 +116,16 @@ _sessionzip/
 /prebuilt/core/
 /核心库/
 
+# 上游宣传/赞助素材（QQ 群二维码、收款码、贡献者图）与赞助配置，不随本项目公开
+/.github/qq-group.jpg
+/.github/wechat.png
+/.github/contributors.svg
+/.github/FUNDING.yml
+/.github/workflows/contributors.yml
+
+# 本地 WebDAV/同步调试数据与探针，含个人书架记录，不随源码分发
+/android44-lite/test_webdav/
+
 # 含本机工具链/桌面路径的本地构建辅助脚本，不随源码分发
 /android44-compat/build.sh
 /android44-lite/build.sh

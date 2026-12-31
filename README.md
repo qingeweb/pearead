@@ -1,21 +1,21 @@
-> **二次开发声明（pearead / 梨子阅读）**：本项目基于上游 [ch6vip/novel-sound](https://github.com/ch6vip/novel-sound)（GPL-3.0，Copyright © 2026 ch6vip）进行二次开发，主要改动为 App 界面壳、Android 4.4–6 墨水屏原生版（`android44-lite/`）、多端同步与阅读排版适配。
+> **二次开发声明**：本项目「梨子阅读（pearead）」基于上游 [ch6vip/novel-sound](https://github.com/ch6vip/novel-sound)（GPL-3.0，Copyright © 2026 ch6vip）进行二次开发，主要改动为 App 界面壳、Android 4.4–6 墨水屏原生版（`android44-lite/`）、多端同步、阅读排版与本地化适配。
 > 上游 `prebuilt/core/` 中的 `fqapi_core` 核心库为**预编译二进制、源码不公开**，本项目仅引用、不主张其版权，且本仓库不包含该二进制文件；构建前请从上游获取。完整说明见 [NOTICE.md](NOTICE.md)。
 > 程序沿用 GPL-3.0 许可（见 [LICENSE](LICENSE)）；分发 APK 时按 GPL-3.0 提供对应修改源码与许可说明。WebDAV 凭据由构建期本地配置注入，仓库不含明文凭据。
 
 <p align="center">
-  <img src="assets/images/app_logo.webp" width="120" alt="什锦铺">
+  <img src="assets/images/app_logo.webp" width="120" alt="梨子阅读">
 </p>
 
-<h1 align="center">什锦铺</h1>
+<h1 align="center">梨子阅读</h1>
 
 <p align="center">
-  <strong>让阅读和追剧，简单一点。</strong><br>
-  小说 · 听书 · 短剧 · 漫剧 · 漫画
+  <strong>把小说、短剧、漫剧、漫画和听书聚到一起。</strong><br>
+  在线阅读 · 本地导入 · 多端同步 · 墨水屏适配
 </p>
 
 <p align="center">
-  <a href="https://github.com/ch6vip/novel-sound/releases/latest"><img src="https://img.shields.io/github/v/release/ch6vip/novel-sound?label=Release&color=E89B35" alt="最新版本"></a>
-  <img src="https://img.shields.io/badge/Android%20%7C%20Windows-087E8B" alt="支持 Android 和 Windows">
+  <a href="https://github.com/zhangqingi/pearead"><img src="https://img.shields.io/badge/GitHub-zhangqingi%2Fpearead-087E8B" alt="源码仓库"></a>
+  <img src="https://img.shields.io/badge/Android-4.4%20%7C%2016-2E7D32" alt="支持 Android 4.4–16">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 开源协议"></a>
 </p>
 
@@ -23,59 +23,48 @@
   <a href="#主要功能">主要功能</a> ·
   <a href="#下载与安装">下载安装</a> ·
   <a href="#常见问题">常见问题</a> ·
-  <a href="DEVELOPMENT.md">开发文档</a>
+  <a href="#参与与反馈">参与与反馈</a> ·
+  <a href="#致谢与许可">致谢与许可</a>
 </p>
 
 ---
 
-什锦铺是一款支持 **安卓和 Windows** 的开源阅读与影音应用。在线看故事，也能导入自己的电子书，把喜欢的作品和进度留在书架里。
+梨子阅读是一款面向 Android 的阅读与影音应用，支持在线阅读与本地电子书导入，签名与解密在设备本地完成。针对低配与墨水屏设备单独提供 lite 版（Android 4.4–6，纯黑白界面）。
 
 ## 主要功能
 
-### 📖 看小说，听故事
-
-- 在线阅读小说，也能导入 TXT / EPUB 电子书。
-- 字体、字号、翻页方式随心调，支持深色、纯黑和墨水屏模式。
-- 支持系统朗读和真人有声书，可调倍速、定时停止、后台播放。
-
-### 🎬 追短剧，看漫画
-
-- 短剧、漫剧、漫画集中浏览，按作品名称或编号搜索。
-- 自动保存阅读和播放进度，下次打开接着看。
-
-### 📚 整理书架，离线慢慢看
-
-- 收藏喜欢的作品，分组整理，导出备份后可在新设备恢复。
-- 提前下载内容，没网时继续阅读或播放。
+- **阅读**：在线小说、TXT / EPUB 导入；字号、字体、翻页方式与主题可调，支持深色、纯黑与墨水屏模式。
+- **听书与影音**：系统朗读、有声书与短剧/漫剧/漫画浏览，自动保存进度。
+- **书架与同步**：收藏分组、本地备份与恢复、WebDAV 多端同步；书签与划线随本地备份迁移。
+- **自定义来源**：支持书源/订阅源规则导入与管理。
 
 ## 下载与安装
 
-前往 [**下载最新版**](https://github.com/ch6vip/novel-sound/releases/latest) 获取安装包和更新说明。
+所有正式安装包统一发布在蓝奏云：
 
-| 平台 | 系统要求 | 下载 |
+- 下载地址：https://xiuku.lanzoue.com/b03cbndq3i
+- 提取码：`6666`
+
+| 安装包 | 适用设备 | 说明 |
 | --- | --- | --- |
-| 安卓 | Android 7.0 及以上 | [推荐安装包](https://github.com/ch6vip/novel-sound/releases/latest/download/app-arm64-v8a-release.apk) |
-| Windows | Windows 10 / 11，64 位 | [进入下载页](https://github.com/ch6vip/novel-sound/releases/latest) |
+| `梨子阅读-<版本>-arm64.apk` | Android 7–16，64 位 | 大多数现代手机推荐 |
+| `梨子阅读-<版本>-armv7.apk` | Android 7–16，32 位 | 旧款 32 位设备 |
+| `梨子阅读-<版本>-lite.apk` | Android 4.4–6 | 低配/墨水屏原生版，纯黑白界面 |
 
-- **安卓**：大多数手机选择推荐安装包；旧款 32 位设备使用[备用安装包](https://github.com/ch6vip/novel-sound/releases/latest/download/app-armeabi-v7a-release.apk)。
-- **Windows**：下载 Windows 压缩包，完整解压后打开 `pearead.exe`，保留同目录的其他文件。更多用法见 [Windows 说明](WINDOWS.md)。
-
-Linux / Arch 社区移植正在推进，见 [#308](https://github.com/ch6vip/novel-sound/issues/308)。目前没有正式的 Linux、iPhone 或 Mac 安装包。
+应用内「关于 → 检查更新」会自动比对蓝奏云上的同名版本并提示下载。主题与短剧入口等个性化设置不跨设备同步。
 
 ### 开始使用
 
-1. **找作品**：在首页浏览，或搜索作品名称、编号。
-2. **导入自己的书**：在书架菜单选择「导入图书」，打开 TXT / EPUB 文件。
-3. **下载小说**：在作品详情点「下载」，在「我的 → 离线缓存」管理已下载内容。
-
-看小说时点击屏幕中间，可以调整阅读设置。主题和听书选项在「我的 → 设置」；经典主题点击右上角齿轮。
+1. 在首页浏览或搜索作品名称、编号；
+2. 在书架菜单选择「导入图书」打开本地 TXT / EPUB；
+3. 阅读时点击屏幕中间调整排版与主题；在「我的 → 备份与导入」导出或恢复书架与进度。
 
 ## 常见问题
 
 <details>
 <summary><b>没网也能用吗？</b></summary>
 
-可以看已导入的电子书、读已缓存的章节、播放已下载的媒体。只有已下载完成的内容才能离线使用，搜索和获取新内容仍需要联网。启动时可选择「离线阅读」。
+可以看已导入的电子书、读已缓存的章节、播放已下载的媒体。搜索和获取新内容需要联网，启动时可选择「离线阅读」。
 
 </details>
 
@@ -84,27 +73,7 @@ Linux / Arch 社区移植正在推进，见 [#308](https://github.com/ch6vip/nov
 
 先检查网络，换个网络或重启应用再试。在线内容依赖第三方服务，对方调整或网络波动可能导致暂时不可用。
 
-持续失败请[反馈问题](https://github.com/ch6vip/novel-sound/issues)，附上应用版本、设备型号、作品名称或编号，以及错误截图。
-
-</details>
-
-<details>
-<summary><b>使用代理或广告过滤时提示设备注册连接失败，重试无效？</b></summary>
-
-首次使用在线内容时，应用需要通过 HTTPS 连接 `log.snssdk.com:443` 完成上游设备注册。部分广告过滤规则会把该域名归为日志服务并拒绝连接；在规则未改变时，重复点击重试仍会失败。该提示也可能由 DNS、连接或上游服务异常引起，不能仅凭 TLS 错误断定被拦截。
-
-无需关闭代理、TUN/VPN 或全部广告过滤。先在代理／DNS 过滤工具中查看该域名的请求记录；如果明确命中拒绝规则，仅为 **`log.snssdk.com`** 添加允许例外，优先于拒绝规则，并继续使用你选择的出口。不要放行整个 `snssdk.com` 域名族。
-
-对于 Clash / Mihomo，将精确域名规则插入现有 `rules` 列表并置于广告拒绝规则之前，策略选用你已有的适用出口。支持 `prepend` 规则扩展的客户端（如 Clash Verge Rev）也可按下例配置；**仅在你希望该域名直连时**使用 `DIRECT`：
-
-```yaml
-prepend:
-  - DOMAIN,log.snssdk.com,DIRECT
-```
-
-若该域名需要经代理连接，把 `DIRECT` 换成你已有的代理策略组名称；请勿照抄他人的代理端口。保存并应用配置后，确认该规则位于广告拒绝规则之前，再回应用点击重试。DNS 层过滤也需要在对应工具中添加精确域名例外。
-
-应用按配置使用网络出口，不会自动改写过滤规则、绕过显式代理、忽略证书校验或把失败的 HTTPS 降为 HTTP。若允许后仍失败，请反馈应用版本、失败时间及脱敏后的域名／命中规则；不要公开代理订阅、凭据、完整签名 URL 或设备标识。已导入／缓存的内容仍可离线阅读。
+持续失败请在[本项目 Issues](https://github.com/zhangqingi/pearead/issues)反馈，附上应用版本、设备型号、作品名称或编号以及错误截图。
 
 </details>
 
@@ -113,71 +82,26 @@ prepend:
 
 在「我的 → 备份与导入」导出备份文件，传到新设备后选择「从备份文件恢复」，预览并确认。
 
-也可以在「我的 → 备份与导入 → 多端同步」选择 WebDAV，填写 HTTPS 地址和凭据，选择目录并预览后保存。其他设备选择同一个目录。关闭自动同步后，可以在此页点「立即同步」。多端同步合并番茄收藏、阅读播放记录和已看剧集。坚果云等缺少强 ETag 的服务请选择「WebDAV 兼容模式」，并让所有设备使用同一模式和目录。
-
-本地备份文件包含收藏、书架分组、已保存的阅读和播放进度、已看剧集、书签和划线。书签和划线随本地文件恢复，WebDAV 同步范围保持不变。导出前先退出阅读或暂停播放，让进度保存。本地电子书文件请单独保留，下载缓存、阅读时长和设置也不在备份内。
+也可以在「我的 → 备份与导入 → 多端同步」选择 WebDAV，填写 HTTPS 地址和凭据，让所有设备使用同一目录。坚果云等缺少强 ETag 的服务请选择「WebDAV 兼容模式」。本地电子书文件请单独保留，下载缓存、阅读时长和设置不在备份内。
 
 </details>
 
 <details>
 <summary><b>系统朗读没有声音？</b></summary>
 
-检查媒体音量，并确认设备安装了语音引擎和中文音色。在「设置 → 听书 → 系统朗读」选择可用语音；Windows 用户可在系统语音设置中安装中文音色。
+检查媒体音量，并确认设备安装了语音引擎和中文音色；在「设置 → 听书 → 系统朗读」选择可用语音。
 
 </details>
 
-## 参与与支持
+## 参与与反馈
 
-使用中遇到问题，或有想要的功能，欢迎[提交反馈](https://github.com/ch6vip/novel-sound/issues)。想一起改进项目，可以查看[贡献指南](CONTRIBUTING.md)和[开发文档](DEVELOPMENT.md)。
-
-### 🤝 QQ 交流群
-
-欢迎加入 **什锦铺** 交流群，分享使用心得、交流问题。用 QQ 扫码，或搜索群号 **726870896** 加入。
-
-<p align="center">
-  <a href=".github/qq-group.jpg">
-    <img src=".github/qq-group.jpg" width="320" alt="QQ 交流群：什锦铺，群号 726870896">
-  </a>
-</p>
-
-### ❤️ 赞助
-
-如果什锦铺让你的阅读和追剧更方便，欢迎点个 [⭐ Star](https://github.com/ch6vip/novel-sound/stargazers)。也可以通过[爱发电](https://afdian.com/a/ch6vip)、微信或支付宝请作者喝杯咖啡，支持后续更新。
-
-<p align="center">
-  <a href=".github/wechat.png">
-    <img src=".github/wechat.png" width="640" alt="赞助什锦铺：微信支付和支付宝收款码">
-  </a>
-</p>
-
-点击图片可查看原图，方便扫码。
-
-## 👥 贡献者
-
-感谢每一位参与改进什锦铺的朋友。
-
-<a href="https://github.com/ch6vip/novel-sound/graphs/contributors">
-  <img src=".github/contributors.svg" alt="贡献者">
-</a>
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&theme=dark&legend=top-left">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
-    <img src="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left" alt="什锦铺 Star History">
-  </picture>
-</a>
+使用中遇到问题或有功能建议，欢迎在[本项目 Issues](https://github.com/zhangqingi/pearead/issues)提交反馈；想一起改进项目，可查看[贡献指南](CONTRIBUTING.md)。
 
 ## 致谢与许可
 
-感谢 [Wenku8 界面项目](assets/licenses/wenku8/PORTING.md)与 [LINUX DO](https://linux.do/) 社区。ZIP 书源插件体系的形态设计源自 [@CoCo-1114](https://github.com/CoCo-1114) 的方案与参考实现（#648），在此致谢。
+- **上游项目**：[ch6vip/novel-sound](https://github.com/ch6vip/novel-sound)，Copyright © 2026 ch6vip，GPL-3.0。本项目为其二次开发版本，保留上游版权声明与修改说明，详见 [NOTICE.md](NOTICE.md)。
+- **上游核心库**：`fqapi_core` 为上游预编译二进制、源码不公开，本仓库仅引用、不随源码分发，也不主张其版权。
+- **其他致谢**：Wenku8 界面项目（见 `assets/licenses/wenku8/PORTING.md`）、LINUX DO 社区，以及 ZIP 书源插件体系形态设计来源 [@CoCo-1114](https://github.com/CoCo-1114)。
+- **许可与范围**：App 本体采用 [GPL-3.0](LICENSE) 开源协议。代码贡献限于 App 壳与本仓公开的原生适配；第三方组件按各自许可与署名分发。在线内容来自第三方，版权归各自权利人，本项目与内容提供方无隶属关系，不托管作品，不绕过付费或访问权限。
 
-App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。
-
-核心以预编译二进制随仓分发，源码不公开。九份成品库（含 iOS 真机与两种模拟器架构）直接存放在 [prebuilt/core](prebuilt/core/)，文件名中的版本对应 App 版本。本地构建直接使用仓内成品，不需要 Rust 工具链或私仓权限；FRB 生成的 Dart 绑定仍是开源壳的一部分。iOS 未签名 IPA 与模拟器验证见 [IOS.md](IOS.md)。今后的代码贡献限于 App 壳与本仓公开的原生适配，见[贡献指南](CONTRIBUTING.md)。第三方组件仍按各自许可与署名分发。
-
-在线内容来自第三方，版权归各自权利人。本项目与内容提供方无隶属关系，不托管作品，不绕过付费或访问权限。
-
-书架、进度和缓存保存在设备上。如开启 AI 校对或云端同步，相关内容会发送到你选择的服务，使用前请阅读应用内说明。
+书架、进度和缓存保存在设备上。如开启云端同步，相关内容会发送到你选择的服务，使用前请阅读应用内说明。
