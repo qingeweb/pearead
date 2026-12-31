@@ -76,7 +76,7 @@ public class AboutActivity extends Activity {
         root.addView(intro);
 
         TextView source = new TextView(this);
-        source.setText("源代码  github.com/zhangqingi/pearead");
+        source.setText("源代码  github.com/qingeweb/pearead");
         InkUI.setSp(source, 14);
         source.setTextColor(Theme.TEXT[0]);
         source.setGravity(Gravity.CENTER);
@@ -85,7 +85,7 @@ public class AboutActivity extends Activity {
             @Override public void onClick(View v) {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW,
-                            Uri.parse("https://github.com/zhangqingi/pearead")));
+                            Uri.parse("https://github.com/qingeweb/pearead")));
                 } catch (Exception ignored) {
                     Toast.makeText(AboutActivity.this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
                 }
