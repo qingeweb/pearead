@@ -46,3 +46,4 @@ Official references (verify current package metadata when updating the snapshot)
 - https://archlinux.org/packages/extra/x86_64/mpv/
 - https://archlinux.org/packages/extra/x86_64/xdg-user-dirs/
 - https://archlinux.org/packages/extra/x86_64/libspeechd/
+
