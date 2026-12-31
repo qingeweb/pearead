@@ -155,3 +155,4 @@ void main() {
     expect((await logoDecoration()).boxShadow, isNull);
   });
 }
+
