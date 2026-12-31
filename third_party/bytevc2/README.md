@@ -93,3 +93,4 @@ bytevc2-ffmpeg -decryption_key <key_hex> -i encrypted.mp4 \
 - **软件编码**:x264 ultrafast。540p 级别一集约几秒;转码期间要给进度和
   取消,别让用户对着黑屏等。
 - **许可**:ffmpeg 与本补丁是 GPL,libx264 是 GPL;本仓库是 GPL-3.0,兼容。
+
