@@ -28,3 +28,4 @@ python scripts/generate_app_icons.py
 图标配置见 `android/app/src/main/AndroidManifest.xml`，Flutter 资源声明见
 `pubspec.yaml`。桌面图标需要重新构建并安装 APK 后更新，热重载不会更新桌面图标；
 Windows 图标由同一脚本生成，构建安装包前无需手工替换。
+
