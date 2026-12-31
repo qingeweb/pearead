@@ -106,7 +106,9 @@ class ReaderChapterOrder {
         : (saved['episodeId'] ?? saved['chapterId']);
     if (id is String && id.isNotEmpty) {
       final index = source.indexWhere((chapter) => chapter.itemId == id);
-      return index < 0 ? null : index;
+      // 章节锚点可能过期（目录更新或跨端目录不一致）：找不到时回退 episode，
+      // 否则会直接回到第一章。
+      if (index >= 0) return index;
     }
     final index = saved['episode'];
     if (index is! num ||
