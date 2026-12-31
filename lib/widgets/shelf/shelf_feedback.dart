@@ -30,6 +30,28 @@ void showShelfFeedback(BuildContext context, String message) {
   _ShelfFeedback.show(overlay, context, message);
 }
 
+/// Captures the root overlay and inherited themes while a page is alive, so a
+/// background task that outlives the page can still show the same styled notice.
+({OverlayState overlay, CapturedThemes themes})? captureRootFeedbackScope(
+  BuildContext context,
+) {
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  if (overlay == null) return null;
+  return (
+    overlay: overlay,
+    themes: InheritedTheme.capture(from: context, to: overlay.context),
+  );
+}
+
+/// Shows the same transient notice on a previously captured root overlay.
+void showRootFeedback(
+  ({OverlayState overlay, CapturedThemes themes})? scope,
+  String message,
+) {
+  if (scope == null || message.isEmpty) return;
+  _ShelfFeedback.showOnOverlay(scope.overlay, scope.themes, message);
+}
+
 class _ShelfFeedback {
   _ShelfFeedback._();
 
@@ -38,11 +60,24 @@ class _ShelfFeedback {
   static Timer? _timer;
 
   static void show(OverlayState overlay, BuildContext context, String message) {
+    showOnOverlay(
+      overlay,
+      InheritedTheme.capture(from: context, to: overlay.context),
+      message,
+    );
+  }
+
+  static void showOnOverlay(
+    OverlayState overlay,
+    CapturedThemes? themes,
+    String message,
+  ) {
     _remove();
-    final themes = InheritedTheme.capture(from: context, to: overlay.context);
     late final OverlayEntry entry;
     entry = OverlayEntry(
-      builder: (_) => themes.wrap(_ShelfFeedbackNotice(message: message)),
+      builder: (_) => themes == null
+          ? _ShelfFeedbackNotice(message: message)
+          : themes.wrap(_ShelfFeedbackNotice(message: message)),
     );
     _entry = entry;
     overlay.insert(entry);
