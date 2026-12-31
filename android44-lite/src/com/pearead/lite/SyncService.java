@@ -800,11 +800,11 @@ final class SyncService {
                     result.localChanges++;
                 }
                 if (b.progress >= 0 || b.chapter >= 0 || b.chapterTitle.length() > 0) {
-                    // 主程序 restore() 强校验 chapterId 与自身目录一致；云端锚点来自主程序，
-                    // 优先沿用，避免lite版本地 chapterId 覆盖后回章首。
-                    String cloudCid = cloudChapterId(cloudVisible, id);
-                    String cid = (cloudCid != null && cloudCid.length() > 0) ? cloudCid
-                            : (b.chapterId == null ? "" : b.chapterId);
+                    // 写回的 chapterId 必须与本次 episode/textOffset/chapterTitle 同章：
+                    // 之前优先沿用云端旧 chapterId，会把旧章锚点和新章偏移拼成矛盾记录，
+                    // 主程序按 chapterId 优先恢复时跳错章节甚至回到第一章。
+                    String cid = (b.chapterId == null ? "" : b.chapterId);
+                    if (cid.length() == 0) cid = cloudChapterId(cloudVisible, id, b.chapter);
                     Map<String, Object> histVal = historyValue(b, id, bw, cid, b.positionVersion);
                     if (!alreadyWritten(merged, "h|book|" + id, myActor, histVal)) {
                         merged.change("h|book|" + id, histVal, myActor, bw);
@@ -839,9 +839,8 @@ final class SyncService {
                 // 同一写回闸门：权威书架 + 本机主动加入的新书才写回
                 if (!hasAuthority || authoritative.contains(ob.bookId)
                         || localAdded.contains(ob.bookId)) {
-                    String cloudCid = cloudChapterId(cloudVisible, id);
-                    String cid = (cloudCid != null && cloudCid.length() > 0) ? cloudCid
-                            : (proxy.chapterId == null ? "" : proxy.chapterId);
+                    String cid = (proxy.chapterId == null ? "" : proxy.chapterId);
+                    if (cid.length() == 0) cid = cloudChapterId(cloudVisible, id, proxy.chapter);
                     Map<String, Object> sv = shelfValue(proxy, id, bw);
                     if (!alreadyWritten(merged, "s|book|" + id, myActor, sv)) {
                         merged.change("s|book|" + id, sv, myActor, bw);
@@ -1348,12 +1347,15 @@ final class SyncService {
         return v;
     }
 
-    /** 从云端已有 h|book| 记录继承 chapterId，避免lite版写回把主程序定位锚点洗掉。 */
-    private static String cloudChapterId(Map<String, Map<String, Object>> visible, String id) {
+    /** 仅当本机没有 chapterId 时从云端同章记录继承，避免产生跨章锚点。 */
+    private static String cloudChapterId(Map<String, Map<String, Object>> visible, String id,
+                                         int episode) {
         if (visible == null) return "";
         Map<String, Object> h = visible.get("h|book|" + id);
         if (h == null) h = visible.get("s|book|" + id);
         if (h == null) return "";
+        long cloudEp = Crdt.longOf(h.get("episode"), -1);
+        if (episode >= 0 && cloudEp >= 0 && cloudEp != episode) return "";
         String cid = LiteJson.str(h.get("chapterId"));
         return cid == null ? "" : cid;
     }
