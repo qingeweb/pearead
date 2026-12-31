@@ -84,3 +84,4 @@ adb shell run-as com.pearead.pearead cat files/logs/<文件名>
 提交 App 壳代码即表示你同意贡献以 GPL-3.0 发布。核心按预编译二进制随仓分发、源码不公开；第三方组件保留各自许可。详见 [README.md](README.md) 的「致谢与许可」。
 
 本项目是第三方客户端，与内容提供方无隶属关系。请勿提交用于绕过上游付费、权限或风控的代码。
+
