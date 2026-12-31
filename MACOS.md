@@ -48,3 +48,4 @@ Windows SMTC 不在 macOS 初始化；macOS 锁屏媒体按键集成本次未实
 
 Linux 环境只能验证 Dart 逻辑和构建配置；实际 Xcode 编译、双架构运行、
 Keychain 持久化、文件授权及媒体播放仍需 macOS CI/真机验证。
+
