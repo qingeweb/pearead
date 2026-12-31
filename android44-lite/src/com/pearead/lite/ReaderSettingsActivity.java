@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.ImageView;
@@ -175,12 +176,23 @@ public class ReaderSettingsActivity extends Activity {
                         }).show();
             }
         });
-        row(root, "上下边距", prefs.marginV() + " px", new Runnable() {
+        row(root, "上边距", prefs.marginTop() + " px", new Runnable() {
             @Override public void run() {
-                new FloatStepper(ReaderSettingsActivity.this, "上下边距", prefs.marginV(),
+                new FloatStepper(ReaderSettingsActivity.this, "上边距", prefs.marginTop(),
                         0f, 80f, 2f, " px", new FloatStepper.Listener() {
                             @Override public void onValue(float v) {
-                                prefs.setMarginV((int) v);
+                                prefs.setMarginTop((int) v);
+                                refresh(root);
+                            }
+                        }).show();
+            }
+        });
+        row(root, "下边距", prefs.marginBottom() + " px", new Runnable() {
+            @Override public void run() {
+                new FloatStepper(ReaderSettingsActivity.this, "下边距", prefs.marginBottom(),
+                        0f, 80f, 2f, " px", new FloatStepper.Listener() {
+                            @Override public void onValue(float v) {
+                                prefs.setMarginBottom((int) v);
                                 refresh(root);
                             }
                         }).show();
@@ -282,7 +294,8 @@ public class ReaderSettingsActivity extends Activity {
         if ("行距".equals(key)) return String.valueOf(prefs.lineSpacing());
         if ("段距".equals(key)) return String.valueOf(prefs.paragraphSpacing());
         if ("左右边距".equals(key)) return prefs.marginH() + " px";
-        if ("上下边距".equals(key)) return prefs.marginV() + " px";
+        if ("上边距".equals(key)) return prefs.marginTop() + " px";
+        if ("下边距".equals(key)) return prefs.marginBottom() + " px";
         if ("阅读背景".equals(key)) return "墨水屏（固定）";
         if ("翻页动画".equals(key)) return Prefs.TURN_LABELS[prefs.pageTurn()];
         if ("点击区域（九宫格）".equals(key)) return configuredZonesHint();
@@ -364,21 +377,47 @@ public class ReaderSettingsActivity extends Activity {
         container.addView(box);
     }
 
-    private void toggle(LinearLayout container, String label, boolean checked,
-                        CompoundButton.OnCheckedChangeListener listener) {
-        CheckBox c = new CheckBox(this);
-        c.setText(label);
-        InkUI.setSp(c, 15);
-        c.setTextColor(Theme.TEXT[0]);
-        c.setChecked(checked);
-        c.setPadding(dp(10), dp(8), dp(10), dp(8));
-        c.setBackgroundDrawable(InkUI.outlinePill());
+    /** 按钮开关：整行可点，开=黑底白字、关=白底黑框，与排版设置弹窗一致。 */
+    private void toggle(LinearLayout container, final String label, boolean checked,
+                        final CompoundButton.OnCheckedChangeListener listener) {
+        final Button b = new Button(this);
+        b.setTag("keep_inverse");
+        b.setFocusable(false);
+        InkUI.setSp(b, 15);
+        b.setMinHeight(dp(42));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        final boolean[] on = {checked};
+        final Runnable refresh = new Runnable() {
+            @Override public void run() {
+                android.graphics.drawable.GradientDrawable d =
+                        new android.graphics.drawable.GradientDrawable();
+                d.setCornerRadius(dp(10));
+                if (on[0]) {
+                    d.setColor(Theme.TEXT[0]);
+                    d.setStroke(1, Theme.TEXT[0]);
+                    b.setTextColor(Theme.BG[0]);
+                } else {
+                    d.setColor(Theme.BG[0]);
+                    d.setStroke(1, Theme.LINE[0]);
+                    b.setTextColor(Theme.TEXT[0]);
+                }
+                b.setBackgroundDrawable(d);
+                b.setText(label + "    " + (on[0] ? "开" : "关"));
+            }
+        };
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                on[0] = !on[0];
+                refresh.run();
+                listener.onCheckedChanged(null, on[0]);
+            }
+        });
+        refresh.run();
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(6);
-        c.setLayoutParams(lp);
-        c.setOnCheckedChangeListener(listener);
-        container.addView(c);
+        b.setLayoutParams(lp);
+        container.addView(b);
     }
 
     private int dp(float v) {
