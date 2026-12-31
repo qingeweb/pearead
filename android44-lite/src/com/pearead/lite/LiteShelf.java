@@ -403,7 +403,7 @@ final class LiteShelf {
                       int chapter, int chapterCount, double progress, long time,
                       long textOffset, String cover) {
         upsertOnline(id, title, author, chapterTitle, chapter, chapterCount, progress, time,
-                textOffset, cover, "", 2);
+                textOffset, cover, null, 2);
     }
 
     /** 同步导入/写回专用：额外带 chapterId + positionVersion，避免主程序恢复进度时回到章首。 */
@@ -429,7 +429,8 @@ final class LiteShelf {
         if (chapterCount > 0) b.chapterCount = chapterCount;
         if (progress >= 0) b.progress = progress;
         if (textOffset >= 0) b.textOffset = textOffset;
-        if (chapterId != null && chapterId.length() > 0) b.chapterId = chapterId;
+        // 显式传空串表示清空旧章锚点，避免与新的 episode/textOffset 拼成跨章记录
+        if (chapterId != null) b.chapterId = chapterId;
         if (positionVersion > 0) b.positionVersion = positionVersion;
         if (time > 0) b.time = time;
         if (!batchMode) save();
