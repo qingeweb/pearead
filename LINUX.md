@@ -80,3 +80,4 @@ and experimental limitations. The bundle is not a self-contained installer.
 Local packaging tests, an isolated installation/Xvfb startup, CI execution and physical
 Wayland/X11/audio/keyring/schema acceptance are separate evidence. Real hardware,
 upgrade/downgrade schemas and licensing remain release gates; see DEVELOPMENT.md.
+
