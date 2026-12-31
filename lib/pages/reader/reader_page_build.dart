@@ -1078,6 +1078,7 @@ extension _ReaderPageBuild on _ReaderPageState {
         onToggleBubbles: !_readerBookIsImported
             ? () {
                 final next = !_preferences.showParagraphBubbles;
+                _preferencesDirty = true;
                 _setState(() {
                   _preferences = _preferences.copyWith(
                     showParagraphBubbles: next,
