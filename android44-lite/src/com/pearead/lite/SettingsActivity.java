@@ -190,16 +190,9 @@ public class SettingsActivity extends Activity {
                         } else {
                             msg.append("lite 已是最新版\n");
                         }
-                        if (status.upstreamCoreTag.length() > 0) {
-                            msg.append("上游核心：").append(status.upstreamCoreTag)
-                                    .append("（通道：").append(status.mirror).append("）\n");
-                        } else {
-                            msg.append("上游核心：暂不可达（已尝试镜像与直连）\n");
-                        }
-                        msg.append("lite 为 Android 4.4 纯 Java 通道，无需替换主程序核心库。");
                         InkDialog d = new InkDialog(SettingsActivity.this)
                                 .setTitle("检查更新")
-                                .setMessage(msg.toString())
+                                .setMessage(msg.toString().trim())
                                 .setNegativeButton("关闭", null);
                         if (status.liteUpdateAvailable && status.liteResult != null) {
                             final LanzouUpdate.Result target = status.liteResult;
@@ -209,7 +202,15 @@ public class SettingsActivity extends Activity {
                                 }
                             });
                         }
-                        d.show();
+                        AlertDialog shown = d.show();
+                        // 底部两个按钮之间留出明显间距，避免贴在一起
+                        int gap = dp(10);
+                        View btn1 = shown.findViewById(android.R.id.button1);
+                        View btn2 = shown.findViewById(android.R.id.button2);
+                        if (btn1 != null && btn2 != null) {
+                            setButtonGap(btn1, 0, gap);
+                            setButtonGap(btn2, gap, 0);
+                        }
                     }
                 });
             }
@@ -356,5 +357,16 @@ public class SettingsActivity extends Activity {
         return Math.round(android.util.TypedValue.applyDimension(
                 android.util.TypedValue.COMPLEX_UNIT_DIP, value,
                 getResources().getDisplayMetrics()));
+    }
+
+    /** 给 AlertDialog 底部按钮加左右外边距，拉开相邻按钮间距。 */
+    private static void setButtonGap(View button, int leftDpPx, int rightDpPx) {
+        ViewGroup.LayoutParams lp = button.getLayoutParams();
+        if (lp instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams mlp = (LinearLayout.LayoutParams) lp;
+            mlp.leftMargin += leftDpPx;
+            mlp.rightMargin += rightDpPx;
+            button.setLayoutParams(mlp);
+        }
     }
 }
