@@ -270,15 +270,25 @@ final class PageView extends View {
                     canvas.drawText(clockText, lx, footY, hintPaint);
                     lx += hintPaint.measureText(clockText) + dip(6);
                 }
-                // 电池图标与文字等高，不单独显示电池百分比数字
-                float iconH = hintPaint.getTextSize() * 0.74f;
+                // 左下角对齐主程序：充电闪电 + 电池图标 + 电量百分比（+ 常亮太阳）
+                float iconH = hintPaint.getTextSize() * 0.78f;
                 float iconW = iconH * 1.55f;
-                drawStatusIcon(canvas, lx, footY - iconH, iconW, iconH);
+                float boltW = charging ? iconH * 0.55f : 0f;
+                if (charging) {
+                    drawChargingBolt(canvas, lx + dip(2), footY - iconH,
+                            iconH * 0.55f, iconH);
+                }
+                float iconX = lx + boltW;
+                drawStatusIcon(canvas, iconX, footY - iconH, iconW, iconH);
+                lx = iconX + iconW + dip(4);
+                String bat = batteryLevel >= 0 ? batteryLevel + "%" : "—";
+                canvas.drawText(bat, lx, footY, hintPaint);
+                lx += hintPaint.measureText(bat) + dip(6);
+                if (keepLight) drawKeepLightSun(canvas, lx, footY - iconH, iconH);
                 hintPaint.setTextAlign(Paint.Align.RIGHT);
-                // 右下角先「X / XX」页码，后接全书百分比（不带「全书」二字）
-                String pct = String.format(Locale.CHINA, "%.1f%%", bookProgress * 100f);
-                String foot = (pageIndex + 1) + " / " + pageCount;
-                canvas.drawText(foot + "     " + pct, getWidth() - getPaddingRight(), footY, hintPaint);
+                // 右下角只保留全书百分比（与主程序「全书 XX.X%」一致，去掉章节页码）
+                String pct = String.format(Locale.CHINA, "全书 %.1f%%", bookProgress * 100f);
+                canvas.drawText(pct, getWidth() - getPaddingRight(), footY, hintPaint);
             } else {
                 if (fillSource.length() > 0) {
                     hintPaint.setTextAlign(Paint.Align.LEFT);
@@ -290,8 +300,8 @@ final class PageView extends View {
                     canvas.drawText(label, getPaddingLeft(), footY, hintPaint);
                 }
                 hintPaint.setTextAlign(Paint.Align.RIGHT);
-                String foot = (pageIndex + 1) + " / " + pageCount;
-                canvas.drawText(foot, getWidth() - getPaddingRight(), footY, hintPaint);
+                String pct = String.format(Locale.CHINA, "全书 %.1f%%", bookProgress * 100f);
+                canvas.drawText(pct, getWidth() - getPaddingRight(), footY, hintPaint);
             }
         }
     }
@@ -301,7 +311,7 @@ final class PageView extends View {
                 getResources().getDisplayMetrics());
     }
 
-    /** 墨水屏纯黑白状态图标：电池电量 + 充电闪电 + 屏幕常亮（点亮）太阳标记，尺寸随文字缩放。 */
+    /** 墨水屏纯黑白电池图标：对标主程序 CupertinoIcons.battery_100 的描边 + 电量填充 + 右侧正极帽。 */
     private void drawStatusIcon(Canvas c, float x, float y, float w, float h) {
         float stroke = Math.max(1f, h * 0.09f);
         float bodyW = w - h * 0.22f;
@@ -316,26 +326,30 @@ final class PageView extends View {
             float innerW = Math.max(0f, bodyW - 2 * stroke) * ratio;
             c.drawRect(x + stroke, y + stroke, x + stroke + innerW, y + h - stroke, iconPaint);
         }
-        if (charging) {
-            iconPaint.setColor(Theme.BG[themeIndex]);
-            float cx = x + bodyW * 0.5f;
-            float lw = Math.max(1f, h * 0.09f);
-            c.drawRect(cx - lw, y + h * 0.08f, cx + lw, y + h * 0.55f, iconPaint);
-            c.drawRect(cx - lw, y + h * 0.45f, cx + lw * 2, y + h - h * 0.08f, iconPaint);
-        }
-        if (keepLight) {
-            float sx = x + w + h * 0.45f;
-            float sy = y + h * 0.5f;
-            float r = h * 0.22f;
-            float reach = h * 0.44f;
-            float rayW = Math.max(1f, h * 0.05f);
-            iconPaint.setColor(Theme.HINT[themeIndex]);
-            c.drawCircle(sx, sy, r, iconPaint);
-            c.drawRect(sx - rayW / 2, sy - reach, sx + rayW / 2, sy - r - h * 0.08f, iconPaint);
-            c.drawRect(sx - rayW / 2, sy + r + h * 0.08f, sx + rayW / 2, sy + reach, iconPaint);
-            c.drawRect(sx - reach, sy - rayW / 2, sx - r - h * 0.08f, sy + rayW / 2, iconPaint);
-            c.drawRect(sx + r + h * 0.08f, sy - rayW / 2, sx + reach, sy + rayW / 2, iconPaint);
-        }
+    }
+
+    /** 充电闪电（位于电池左侧，与主程序图标顺序一致）。 */
+    private void drawChargingBolt(Canvas c, float x, float y, float w, float h) {
+        iconPaint.setColor(Theme.HINT[themeIndex]);
+        float lw = Math.max(1f, w * 0.24f);
+        float cx = x + w * 0.5f;
+        c.drawRect(cx - lw, y + h * 0.06f, cx + lw, y + h * 0.56f, iconPaint);
+        c.drawRect(cx - lw * 0.2f, y + h * 0.46f, cx + lw * 1.6f, y + h * 0.94f, iconPaint);
+    }
+
+    /** 屏幕常亮（点亮）太阳标记，位于电量百分比之后。 */
+    private void drawKeepLightSun(Canvas c, float x, float y, float h) {
+        float sx = x + h * 0.5f;
+        float sy = y + h * 0.5f;
+        float r = h * 0.22f;
+        float reach = h * 0.44f;
+        float rayW = Math.max(1f, h * 0.05f);
+        iconPaint.setColor(Theme.HINT[themeIndex]);
+        c.drawCircle(sx, sy, r, iconPaint);
+        c.drawRect(sx - rayW / 2, sy - reach, sx + rayW / 2, sy - r - h * 0.08f, iconPaint);
+        c.drawRect(sx - rayW / 2, sy + r + h * 0.08f, sx + rayW / 2, sy + reach, iconPaint);
+        c.drawRect(sx - reach, sy - rayW / 2, sx - r - h * 0.08f, sy + rayW / 2, iconPaint);
+        c.drawRect(sx + r + h * 0.08f, sy - rayW / 2, sx + reach, sy + rayW / 2, iconPaint);
     }
 
     /**
