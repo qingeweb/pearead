@@ -89,3 +89,4 @@ BUNDLE_ID=com.pearead.pearead IPA=dist/pearead-1.0.207+213-ios-unsigned.ipa ./yo
 
 当前仓库统一使用 Flutter 3.50.0 / Dart 3.14.0；Android、Windows 和 Linux CI 使用同一工具链。
 iOS 通过独立 macOS runner 作业产出 artifact；不改变 Android 或桌面发布流程。
+
