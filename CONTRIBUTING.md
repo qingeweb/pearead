@@ -12,7 +12,7 @@
 
 动手开 issue 前请依次确认：
 
-1. **更新到最新版本**。部分"功能缺失"其实是旧版本没有——反馈前请先看应用内「检查更新」、[百度网盘](https://pan.baidu.com/s/1dp3OW2r_tYhsibbmsb1IzA)（提取码 `6666`）或 [GitHub Releases](https://github.com/zhangqingi/pearead/releases) 的最新包。
+1. **更新到最新版本**。部分"功能缺失"其实是旧版本没有——反馈前请先看应用内「检查更新」、[百度网盘](https://pan.baidu.com/s/1dp3OW2r_tYhsibbmsb1IzA)（提取码 `6666`）或 [GitHub Releases](https://github.com/qingeweb/pearead/releases) 的最新包。
 2. **在已有 issue 里搜一下**。同一个问题被拆成多条会让处理变慢。
 3. **确认是本项目的问题**。上游接口本身返回异常（比如某本书目录为空）不是客户端能修的，但值得记录。
 
