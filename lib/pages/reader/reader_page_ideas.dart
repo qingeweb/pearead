@@ -133,12 +133,20 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
     _ideasSheetOpen = true;
+    // 墨水屏禁用段评/章节评论面板的滑入滑出与高度过渡动画：
+    // 这些逐帧动画在电子墨水屏上既拖慢呼出又容易留残影。
+    final noAnim = _einkThemeActive || MediaQuery.disableAnimationsOf(context);
+    AnimationController? sheetController;
+    if (noAnim) {
+      sheetController = AnimationController(vsync: this, duration: Duration.zero);
+    }
     try {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: false,
+        transitionAnimationController: sheetController,
         // 官方 bottombar/t.java 把面板根 View 设为 readerConfig.getBackgroundColor()：
         // 段评面板与阅读页同色，羊皮纸/护眼绿/雾蓝/墨水屏下都成立。
         backgroundColor: _effectivePreset.sheetColor,
@@ -155,44 +163,50 @@ extension _ReaderPageIdeas on _ReaderPageState {
         builder: (context) {
           final route = ModalRoute.of(context);
           if (route != null) _trackAutoReadPanelRoute(route);
-          return ReaderIdeasPanel(
-            // Match the supplied official screenshot, keeping the paragraph visible
-            // above the comments (`init_view_height_percent` / `enable_expand`).
-            // Note: 2026-09-11-reader-paragraph-bubble.md,
-            // E:\aaa\fq\段评_反编译\README.md §2.
-            initialFactor: initialFactor,
-            handleColor: _effectivePreset.isDark
-                ? _effectivePreset.mutedTextColor.withValues(alpha: 0.5)
-                : Colors.black.withValues(alpha: 0.18),
-            child: ReaderIdeasSheet(
-              ideas: ideaSnapshot,
-              preset: _effectivePreset,
-              // Each bubble opens only that paragraph's comments.
-              initialParaIndex: focusParaIndex,
-              loadComments: (paragraph, cursor) async {
-                final resolver = widget.commentResolver;
-                if (resolver != null) {
-                  return resolver(chapter.itemId, paragraph, cursor);
-                }
-                return _defaultComments(
-                  chapter,
-                  paragraph,
-                  ideaSnapshot.itemVersion,
-                  cursor,
-                );
-              },
-              // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
-              // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-              pagedReplyLoader: replyLoader,
-              authorId: widget.bookDetail?.author.id ?? '',
-              loadAuthorId: replyLoader == null
-                  ? null
-                  : () async => (await _loadReaderBookDetail()).author.id,
+          return MediaQuery(
+            data: MediaQuery.of(context).copyWith(disableAnimations: noAnim),
+            child: ReaderIdeasPanel(
+              // Match the supplied official screenshot, keeping the paragraph visible
+              // above the comments (`init_view_height_percent` / `enable_expand`).
+              // Note: 2026-09-11-reader-paragraph-bubble.md,
+              // E:\aaa\fq\段评_反编译\README.md §2.
+              disableAnimation: noAnim,
+              initialFactor: initialFactor,
+              handleColor: _effectivePreset.isDark
+                  ? _effectivePreset.mutedTextColor.withValues(alpha: 0.5)
+                  : Colors.black.withValues(alpha: 0.18),
+              child: ReaderIdeasSheet(
+                ideas: ideaSnapshot,
+                preset: _effectivePreset,
+                disableAnimation: noAnim,
+                // Each bubble opens only that paragraph's comments.
+                initialParaIndex: focusParaIndex,
+                loadComments: (paragraph, cursor) async {
+                  final resolver = widget.commentResolver;
+                  if (resolver != null) {
+                    return resolver(chapter.itemId, paragraph, cursor);
+                  }
+                  return _defaultComments(
+                    chapter,
+                    paragraph,
+                    ideaSnapshot.itemVersion,
+                    cursor,
+                  );
+                },
+                // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
+                // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
+                pagedReplyLoader: replyLoader,
+                authorId: widget.bookDetail?.author.id ?? '',
+                loadAuthorId: replyLoader == null
+                    ? null
+                    : () async => (await _loadReaderBookDetail()).author.id,
+              ),
             ),
           );
         },
       );
     } finally {
+      sheetController?.dispose();
       // The sheet is gone. Release the immersive hold here only if this
       // route is already current again; otherwise didChangeDependencies
       // releases it once the route regains current status (#57). The

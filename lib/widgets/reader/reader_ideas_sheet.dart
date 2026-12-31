@@ -43,6 +43,7 @@ class ReaderIdeasSheet extends StatefulWidget {
   pagedReplyLoader;
   final String authorId;
   final Future<String> Function()? loadAuthorId;
+  final bool disableAnimation;
 
   const ReaderIdeasSheet({
     super.key,
@@ -54,6 +55,7 @@ class ReaderIdeasSheet extends StatefulWidget {
     this.pagedReplyLoader,
     this.authorId = '',
     this.loadAuthorId,
+    this.disableAnimation = false,
   });
 
   @override
@@ -348,6 +350,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
                 .paraCommentMentionColor,
             replyLoader: widget.replyLoader,
             pagedReplyLoader: widget.pagedReplyLoader,
+            disableAnimation: widget.disableAnimation,
           );
         },
       ),
@@ -406,6 +409,7 @@ class _CommentRow extends StatefulWidget {
   final Future<CommentReplyPage> Function(BookComment comment, String? cursor)?
   pagedReplyLoader;
   final bool byBookAuthor;
+  final bool disableAnimation;
 
   const _CommentRow({
     super.key,
@@ -416,6 +420,7 @@ class _CommentRow extends StatefulWidget {
     required this.mentionColor,
     this.replyLoader,
     this.pagedReplyLoader,
+    this.disableAnimation = false,
   });
 
   @override
@@ -646,7 +651,9 @@ class _CommentRowState extends State<_CommentRow>
             // 官方是把同一个箭头旋转 0°/180°，这里用上下箭头等价表达。
             AnimatedRotation(
               turns: open ? 0.5 : 0,
-              duration: const Duration(milliseconds: 160),
+              duration: widget.disableAnimation
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160),
               child: Icon(
                 LucideIcons.chevron_down,
                 size: 13,

@@ -30,6 +30,7 @@ class ReaderIdeasPanel extends StatefulWidget {
     this.initialFactor = 0.69,
     this.maxFactor = 0.94,
     this.enableExpand = true,
+    this.disableAnimation = false,
   });
 
   /// The sheet body; it must size itself to the box it is given.
@@ -50,6 +51,9 @@ class ReaderIdeasPanel extends StatefulWidget {
 
   /// `enable_expand`: whether an upward drag grows the panel.
   final bool enableExpand;
+
+  /// Ink screens skip the height transition to avoid ghosting and jank.
+  final bool disableAnimation;
 
   @override
   State<ReaderIdeasPanel> createState() => _ReaderIdeasPanelState();
@@ -127,7 +131,7 @@ class _ReaderIdeasPanelState extends State<ReaderIdeasPanel> {
             : const SizedBox(height: 8);
         return AnimatedContainer(
           key: const Key('reader-ideas-panel'),
-          duration: _dragging
+          duration: _dragging || widget.disableAnimation
               ? Duration.zero
               : const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
