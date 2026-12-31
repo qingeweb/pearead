@@ -24,6 +24,8 @@ final class Prefs {
     private static final String K_TAP_ZONES = "tap_zones";
     private static final String K_MARGIN_H = "margin_h";
     private static final String K_MARGIN_V = "margin_v";
+    private static final String K_MARGIN_TOP = "margin_top";
+    private static final String K_MARGIN_BOTTOM = "margin_bottom";
     private static final String K_INDENT = "first_line_indent";
     private static final String K_JUSTIFY = "justify_text";
     private static final String K_BOLD = "bold_text";
@@ -132,6 +134,14 @@ final class Prefs {
 
     int marginV() { return sp.getInt(K_MARGIN_V, 16); }
     void setMarginV(int v) { sp.edit().putInt(K_MARGIN_V, clamp(v, 0, 80)).commit(); }
+
+    /** 上边距（正文相对顶栏底部的额外留白，dp），默认 0 让正文贴近顶栏。 */
+    int marginTop() { return sp.getInt(K_MARGIN_TOP, 0); }
+    void setMarginTop(int v) { sp.edit().putInt(K_MARGIN_TOP, clamp(v, 0, 80)).commit(); }
+
+    /** 下边距（正文相对页脚/屏幕底部的留白，dp），默认 16 避免贴底。 */
+    int marginBottom() { return sp.getInt(K_MARGIN_BOTTOM, 16); }
+    void setMarginBottom(int v) { sp.edit().putInt(K_MARGIN_BOTTOM, clamp(v, 0, 80)).commit(); }
 
     boolean firstLineIndent() { return sp.getBoolean(K_INDENT, true); }
     void setFirstLineIndent(boolean v) { sp.edit().putBoolean(K_INDENT, v).commit(); }
