@@ -249,21 +249,12 @@ class _AboutInfoCard extends StatelessWidget {
                   'Wenku8 Flutter 界面来源与许可文本见 assets/licenses/wenku8。',
             ),
           ),
-          // 「源代码」「问题反馈」入口暂时移除，完整代码见
-          // about_links_backup/disabled_rows.dart.txt 与桌面《梨子阅读-关于页链接备份.md》，
-          // 需要恢复时取消注释并粘贴回本 rows 列表即可。
-          // _InfoRow(
-          //   icon: LucideIcons.code_xml,
-          //   title: '源代码',
-          //   subtitle: 'github.com/ch6vip/novel-sound',
-          //   onTap: () => _launchExternalUrl(context, 'https://github.com/ch6vip/novel-sound'),
-          // ),
-          // _InfoRow(
-          //   icon: LucideIcons.message_square,
-          //   title: '问题反馈',
-          //   subtitle: '前往 GitHub Issues 提交',
-          //   onTap: () => _launchExternalUrl(context, 'https://github.com/ch6vip/novel-sound/issues'),
-          // ),
+          _InfoRow(
+            icon: LucideIcons.code_xml,
+            title: '源代码',
+            subtitle: 'github.com/zhangqingi/pearead',
+            onTap: () => _launchExternalUrl(context, 'https://github.com/zhangqingi/pearead'),
+          ),
         ];
         if (classic) return SettingsGroupCard(children: rows);
         if (mobile) {

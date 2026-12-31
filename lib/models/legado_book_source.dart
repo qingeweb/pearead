@@ -96,12 +96,14 @@ class LegadoBookSource {
       searchUrl.trim().isNotEmpty &&
       (ruleSearch?.bookList.trim().isNotEmpty ?? false);
 
+  /// 与开源阅读一致：发现列表规则为空时回退使用搜索列表规则。
+  /// 社区书源中大量只填 `exploreUrl` + `ruleSearch.bookList`（甚至 `ruleExplore: {}`），
+  /// 旧的 `??` 短路会在 ruleExplore 存在但 bookList 为空时误判为不支持发现。
   bool get supportsExplore =>
       enabledExplore &&
       exploreUrl.trim().isNotEmpty &&
-      (ruleExplore?.bookList.trim().isNotEmpty ??
-          ruleSearch?.bookList.trim().isNotEmpty ??
-          false);
+      ((ruleExplore?.bookList.trim().isNotEmpty ?? false) ||
+          (ruleSearch?.bookList.trim().isNotEmpty ?? false));
 
   String get typeLabel => switch (bookSourceType) {
     1 => '音频',

@@ -321,17 +321,27 @@ void paintReaderRuleDecorations(
           box.toRect().center.dy <= line.baseline + line.descent;
       final glyphs = textBoxes.where(inLine).toList();
       if (glyphs.isEmpty) continue;
+      // 空行/纯缩进行也会被 getBoxesForSelection 返回零宽换行 box，
+      // 直接画会在首行文字上方多出一条虚线；跳过没有可见文字的行。
+      final from = (glyphs.map((box) => box.start).reduce(math.min) - leading)
+          .clamp(0, text.length)
+          .toInt();
+      final to = (glyphs.map((box) => box.end).reduce(math.max) - leading)
+          .clamp(0, text.length)
+          .toInt();
+      if (text.substring(from, to).trim().isEmpty) continue;
       final x = config.flag('underlineExtend')
           ? 0.0
           : glyphs.map((box) => box.left).reduce(math.min);
       final end = config.flag('underlineExtend')
           ? (fullWidth ?? painter.width)
           : glyphs.map((box) => box.right).reduce(math.max);
+      // 下划线偏移不允许为负，否则线会画到文字上方甚至前一行。
       final y =
           line.baseline +
           line.descent +
-          config.number('underlinePadding', 10).clamp(0, 20) -
-          10;
+          (config.number('underlinePadding', 10).clamp(0, 20) - 10)
+              .clamp(0, 20);
       final blocked =
           decorations
               .where(

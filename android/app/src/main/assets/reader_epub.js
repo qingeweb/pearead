@@ -18,6 +18,7 @@
   const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
   const number = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
   const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+  const cssFamily = v => !v ? 'sans-serif' : (/^(serif|sans-serif|monospace|cursive|fantasy|system-ui)$/.test(String(v)) ? String(v) : '"' + String(v).replace(/["\\]/g, '') + '"');
   function send(value) {
     const event = Object.assign({}, identity, { layoutRevision }, value);
     try {
@@ -104,7 +105,7 @@
     if (off('title') && titleMetadata.element) {
       const element=elementMap().get(String(titleMetadata.element));
       if (element && element!==document.body) {
-        element.style.setProperty('font-family',options.titleFontPath?'fq-reader-title':options.fontPath?'fq-reader-body':options.fontFamily||'sans-serif','important');
+        element.style.setProperty('font-family',options.titleFontPath?'fq-reader-title':options.fontPath?'fq-reader-body':cssFamily(options.fontFamily),'important');
         element.style.setProperty('font-size',`${number(options.titleSize,options.fontSize||20)}px`,'important');
         element.style.setProperty('letter-spacing',`${number(options.titleLetterSpacing,0)}px`,'important');
         element.style.setProperty('font-weight',String(number(options.titleWeight,600)),'important');
@@ -430,7 +431,7 @@
     for (const [el, value] of original) if (el.isConnected) { if (value === null) el.removeAttribute('style'); else el.setAttribute('style', value); }
     const set = (el, key, value) => el.style.setProperty(key, String(value), 'important');
     const root = document.documentElement, body = document.body;
-    const family = o.fontPath ? 'fq-reader-body' : o.fontFamily || 'sans-serif', titleFamily = o.titleFontPath ? 'fq-reader-title' : family;
+    const family = o.fontPath ? 'fq-reader-body' : cssFamily(o.fontFamily), titleFamily = o.titleFontPath ? 'fq-reader-title' : family;
     let css = '@font-face{font-family:fq-reader-body;src:url("/__reader_font/body")}@font-face{font-family:fq-reader-title;src:url("/__reader_font/title")}';
     for(const [family,url] of projectionFonts)css+=`@font-face{font-family:${JSON.stringify(family)};src:url(${JSON.stringify(url)})}`;
     set(root, 'margin', 0); set(root, 'padding', 0); set(root, 'background-color', o.transparentBackground ? 'transparent' : o.background || 'transparent');

@@ -112,10 +112,9 @@ _sessionzip/
 *.bat
 /*.png
 /*.xml
-# 上游预编译核心库：只跟踪当前版本的 Android arm64/armv7，其余平台与旧版本不入库
-/prebuilt/core/*
-!/prebuilt/core/fqapi_core-1.0.263+263-android-arm64.so
-!/prebuilt/core/fqapi_core-1.0.263+263-android-armv7.so
+# 上游预编译核心库：源码不公开，本项目仅运行时引用，不随仓库分发二进制（见 NOTICE.md）
+/prebuilt/core/
+/核心库/
 
 # 含本机工具链/桌面路径的本地构建辅助脚本，不随源码分发
 /android44-compat/build.sh

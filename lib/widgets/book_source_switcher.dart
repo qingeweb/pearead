@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../pages/legado_book_pages.dart';
+import '../pages/legado_source_collection_page.dart';
 import '../pages/legado_source_manager_page.dart';
+import '../pages/legado_subscription_manager_page.dart';
 import '../pages/plugin_manager_page.dart';
 import '../services/legado_source_store.dart';
 import '../services/plugin_manager.dart';
@@ -136,7 +138,12 @@ Future<void> showBookSourceSwitcherSheet(BuildContext context) async {
                     !PluginManager.instance.isPluginCorrupted(p),
               )
               .toList(growable: false);
-          final enabledLegado = LegadoSourceStore.instance.enabledSources;
+          final allLegado = LegadoSourceStore.instance.enabledSources;
+          // 首页切换面板不再默认展开上千个书源：统一收进「书源集合」入口，
+          // 由集合页按发现能力 / 分组 / 关键词筛选并分批加载。
+          final exploreLegadoCount = allLegado
+              .where((s) => s.supportsExplore)
+              .length;
           final cs = Theme.of(ctx).colorScheme;
 
           return SafeArea(
@@ -178,6 +185,20 @@ Future<void> showBookSourceSwitcherSheet(BuildContext context) async {
                                 },
                                 icon: const Icon(Icons.code, size: 17),
                                 label: const Text('Legado 书源'),
+                              ),
+                              TextButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(sheetCtx);
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute<void>(
+                                      builder: (_) =>
+                                          const LegadoSubscriptionManagerPage(),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(Icons.rss_feed, size: 17),
+                                label: const Text('订阅源'),
                               ),
                               TextButton.icon(
                                 onPressed: () {
@@ -313,63 +334,54 @@ Future<void> showBookSourceSwitcherSheet(BuildContext context) async {
                       const Padding(
                         padding: EdgeInsets.fromLTRB(4, 12, 4, 4),
                         child: Text(
-                          'Legado JSON 书源（社区规则）',
+                          'Legado / 订阅书源集合',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ),
-                      if (enabledLegado.isEmpty)
-                        ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.add_circle_outline),
-                          title: const Text('导入社区 Legado JSON 书源'),
-                          subtitle: const Text('支持文件 / 剪贴板 / URL / 二维码图片'),
-                          onTap: () {
-                            Navigator.pop(sheetCtx);
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                builder: (_) => const LegadoSourceManagerPage(),
+                      ListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        tileColor: activeLegado != null
+                            ? cs.secondaryContainer.withValues(alpha: 0.35)
+                            : null,
+                        dense: true,
+                        leading: const Icon(Icons.collections_bookmark_outlined),
+                        title: Row(
+                          children: [
+                            const Expanded(
+                              child: Text('书源集合'),
+                            ),
+                            if (allLegado.isNotEmpty)
+                              Text(
+                                '${allLegado.length} 个',
+                                style: Theme.of(ctx).textTheme.bodySmall
+                                    ?.copyWith(color: cs.onSurfaceVariant),
                               ),
-                            );
-                          },
-                        )
-                      else ...[
-                        for (final src in enabledLegado)
-                          ListTile(
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                          ],
+                        ),
+                        subtitle: Text(
+                          allLegado.isEmpty
+                              ? '导入社区 Legado JSON / 订阅源后在这里统一切换'
+                              : '带发现 $exploreLegadoCount 个'
+                                  '${activeLegado != null ? ' · 当前：${activeLegado.bookSourceName}' : ''}'
+                                  ' · 点开按分组 / 关键词筛选',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  const LegadoSourceCollectionPage(),
                             ),
-                            tileColor:
-                                activeLegado?.bookSourceUrl == src.bookSourceUrl
-                                ? cs.secondaryContainer.withValues(alpha: 0.5)
-                                : null,
-                            leading: const Icon(Icons.code),
-                            title: Text(src.bookSourceName),
-                            subtitle: Text(
-                              [
-                                'Legado',
-                                if (src.supportsSearch) '搜索',
-                                if (src.supportsExplore) '发现',
-                                if (src.bookSourceGroup.isNotEmpty)
-                                  src.bookSourceGroup,
-                              ].join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing:
-                                activeLegado?.bookSourceUrl == src.bookSourceUrl
-                                ? Icon(Icons.check_circle, color: cs.secondary)
-                                : null,
-                            onTap: () async {
-                              await PluginManager.instance.setActiveSource(
-                                null,
-                              );
-                              await LegadoSourceStore.instance.setActiveSource(
-                                src.bookSourceUrl,
-                              );
-                              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
-                            },
-                          ),
+                          );
+                        },
+                      ),
+                      if (allLegado.isNotEmpty)
                         Align(
                           alignment: Alignment.centerRight,
                           child: TextButton.icon(
@@ -386,7 +398,6 @@ Future<void> showBookSourceSwitcherSheet(BuildContext context) async {
                             label: const Text('Legado 全源聚合搜索'),
                           ),
                         ),
-                      ],
                     ],
                   ),
                 ),

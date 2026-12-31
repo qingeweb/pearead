@@ -50,6 +50,8 @@ final class WebDav {
     // 客户端仍拿死 socket 发请求就会 Read timed out —— 并行读取后主连接闲置几十秒的典型故障）。
     private boolean lastUsedKeepAlive;
     private Map<String, String> responseHeaders = new LinkedHashMap<String, String>();
+    /** 最近一次 PROPFIND 的修改时间，供 updatedAt() 复用，避免多一次目录往返。 */
+    private Map<String, Long> lastModifiedMap = new LinkedHashMap<String, Long>();
 
     void close() {
         if (keepAlive != null) {
@@ -276,7 +278,7 @@ final class WebDav {
         h.put("Content-Type", "application/xml; charset=utf-8");
         byte[] body = Crdt.utf8(
                 "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\">"
-                        + "<d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>");
+                        + "<d:prop><d:resourcetype/><d:getetag/><d:getlastmodified/></d:prop></d:propfind>");
         Resp r = request("PROPFIND", endpoint, h, body);
         if (r.status != 207) {
             throw new DavException("WebDAV 列表失败（HTTP " + r.status + "）"
@@ -284,6 +286,7 @@ final class WebDav {
         }
         String xml = r.body;
         Map<String, String> out = new LinkedHashMap<String, String>();
+        Map<String, Long> modified = new LinkedHashMap<String, Long>();
         int pos = 0;
         while (true) {
             int a = indexOfIgnoreCase(xml, "<d:response", pos);
@@ -295,12 +298,18 @@ final class WebDav {
             String block = xml.substring(a, b);
             String href = tagText(block, "href");
             String etag = tagText(block, "getetag");
+            String lastMod = tagText(block, "getlastmodified");
             if (href != null) {
                 String name = lastSegment(unescape(href.trim()));
-                if (name.length() > 0) out.put(name, etag == null ? "" : etag.trim());
+                if (name.length() > 0) {
+                    out.put(name, etag == null ? "" : etag.trim());
+                    Long t = lastMod == null ? null : parseHttpDate(lastMod.trim());
+                    if (t != null) modified.put(name, t);
+                }
             }
             pos = b + 13;
         }
+        lastModifiedMap = modified;
         return out;
     }
 
@@ -505,6 +514,7 @@ final class WebDav {
 
     /** 读取目录内各槽位的最后修改时间（毫秒 UTC），不支持时返回空表。 */
     Map<String, Long> updatedAt() throws DavException {
+        if (!lastModifiedMap.isEmpty()) return lastModifiedMap;
         Map<String, String> h = new LinkedHashMap<String, String>();
         h.put("Depth", "1");
         h.put("Content-Type", "application/xml; charset=utf-8");
@@ -532,10 +542,14 @@ final class WebDav {
             }
             pos = b + 13;
         }
+        lastModifiedMap = out;
         return out;
     }
 
     private static Long parseHttpDate(String text) {
+        if (text != null && text.matches("[0-9]{10,16}")) {
+            try { return Long.parseLong(text); } catch (Exception ignored) {}
+        }
         String[] formats = {
                 "EEE, dd MMM yyyy HH:mm:ss 'GMT'",
                 "EEEE, dd-MMM-yy HH:mm:ss 'GMT'",

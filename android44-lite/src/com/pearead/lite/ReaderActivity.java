@@ -2,8 +2,12 @@ package com.pearead.lite;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Color;
 import android.os.AsyncTask;
 import android.os.Build;
@@ -14,7 +18,11 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.AdapterView;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -28,8 +36,11 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,6 +63,10 @@ public class ReaderActivity extends Activity {
     private String bookTitle = "";
     private String onlineId = "";
     private boolean onlineMode = false;
+    private boolean epubMode = false;
+    private EpubReader.Book epubBook;
+    private File epubFile;
+    private int epubIndex = 0;
 
     private String fullText = "";
     private String chapterTitle = "";
@@ -69,6 +84,21 @@ public class ReaderActivity extends Activity {
 
     private String pendingImportAnchor = null;
     private double pendingImportRatio = -1;
+
+    // 底部状态栏：电量与充电状态（接收系统粘性广播即时刷新）
+    private int batteryLevel = -1;
+    private boolean batteryCharging = false;
+    private int localScanOffset = 0;
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent intent) {
+            if (intent == null) return;
+            int level = intent.getIntExtra("level", -1);
+            int scale = intent.getIntExtra("scale", 100);
+            batteryLevel = level >= 0 && scale > 0 ? Math.round(level * 100f / scale) : -1;
+            int status = intent.getIntExtra("status", 0);
+            batteryCharging = status == 2 || status == 5;
+        }
+    };
 
     private final Handler handler = new Handler();
     private boolean autoReading = false;
@@ -120,6 +150,7 @@ public class ReaderActivity extends Activity {
                 Gravity.BOTTOM));
         setContentView(readerRoot);
         InkUI.apply(this);
+        registerBatteryReceiver();
 
         // 顶部工具栏：左「返回图标 + 章节名」，右「书名 + 菜单图标」。
         // 凹屏设备：整体上移留白（topMargin），返回键加大到 44dp 触控区；章节名/书名放大。
@@ -144,7 +175,7 @@ public class ReaderActivity extends Activity {
 
         // 章节名（最左侧文字，紧跟返回图标）
         topChapterView = new TextView(this);
-        InkUI.setSp(topChapterView, 18);
+        InkUI.setSp(topChapterView, 17);
         topChapterView.setTextColor(Theme.TEXT[0]);
         topChapterView.setSingleLine(true);
         topChapterView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
@@ -186,6 +217,9 @@ public class ReaderActivity extends Activity {
                 new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override
                     public void onGlobalLayout() {
+                        // 首次布局可能先于异步本地书解码完成；等尺寸就绪并完成分页后再移除监听，
+                        // 避免低配机上正文已加载但页面仍空白。
+                        if (pageView.contentWidth() <= 0 || pageView.contentHeight() <= 0) return;
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN) {
                             pageView.getViewTreeObserver().removeGlobalOnLayoutListener(this);
                         } else {
@@ -237,6 +271,14 @@ public class ReaderActivity extends Activity {
                 getResources().getDisplayMetrics()));
     }
 
+    private void registerBatteryReceiver() {
+        try {
+            Intent sticky = registerReceiver(batteryReceiver,
+                    new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (sticky != null) batteryReceiver.onReceive(this, sticky);
+        } catch (Exception ignored) {}
+    }
+
     private void applyStyle() {
         int mh = dp(prefs.marginH()), mv = dp(prefs.marginV());
         // 顶栏上移后底部约 4+6+6+48=64dp；paddingTop 撑到顶栏底部，正文紧接其后，
@@ -245,29 +287,99 @@ public class ReaderActivity extends Activity {
         pageView.setPadding(mh, topPad, mh, mv);
         pageView.applyStyle(prefs.themeIndex(), prefs.textSize(), prefs.lineSpacing(),
                 prefs.paragraphSpacing(), prefs.fontPath(), prefs.showHeader(),
-                prefs.showFooter(), prefs.tapZones());
+                prefs.showFooter(), prefs.tapZones(), prefs.boldText(),
+                prefs.showReaderStatus());
         if (menu != null) menu.setBackgroundColor(Theme.BG[prefs.themeIndex()]);
         if (prefs.keepScreenOn()) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     private void prepareLocal() {
-        fullText = BookStore.readText(new File(bookPath));
-        pageIndex = prefs.progress(bookPath);
-        String anchor = getIntent().getStringExtra("importChapterTitle");
-        int importChapter = getIntent().getIntExtra("importChapter", -1);
-        int importCount = getIntent().getIntExtra("importChapterCount", -1);
-        double importProgress = getIntent().getDoubleExtra("importProgress", -1);
-        if (anchor != null && anchor.length() > 0) pendingImportAnchor = anchor;
-        if (importChapter >= 0 && importCount > 0) {
-            pendingImportRatio = (importChapter + 0.5) / importCount;
-            if (pendingImportRatio > 1) pendingImportRatio = 1;
-        } else if (importProgress >= 0 && importProgress <= 1) {
-            pendingImportRatio = importProgress;
-        } else {
-            // 无导入锚点时，用本地保存的文字偏移精确定位（跨设备同步写回后也走这里）。
-            pendingTextOffset = prefs.textOffset(bookPath);
-        }
+        final String path = bookPath;
+        // 1GB 运存设备上整本读取 + 一次性分页会阻塞主线程造成黑屏/ANR；
+        // 改为后台解码，完成后再触发分页，并按需单章解析 EPUB。
+        new AsyncTask<Void, Void, Object>() {
+            @Override protected Object doInBackground(Void... ignored) {
+                try {
+                    File f = new File(path);
+                    if (path.toLowerCase(java.util.Locale.US).endsWith(".epub")) {
+                        EpubReader.Book book = EpubReader.open(f);
+                        int index = Math.max(0, Math.min(prefs.epubChapter(path), book.chapters.size() - 1));
+                        String text = EpubReader.readChapter(f, book, index);
+                        return new Object[] { book, Integer.valueOf(index), text };
+                    }
+                    return BookStore.readText(f);
+                } catch (Exception e) {
+                    return "无法打开本地书：" + e.getMessage();
+                }
+            }
+
+            @Override protected void onPostExecute(Object result) {
+                if (isFinishing()) return;
+                if (result instanceof Object[]) {
+                    Object[] r = (Object[]) result;
+                    epubMode = true;
+                    epubBook = (EpubReader.Book) r[0];
+                    epubFile = new File(path);
+                    epubIndex = ((Integer) r[1]).intValue();
+                    chapterIndex = epubIndex;
+                    fullText = (String) r[2];
+                    chapterTitle = epubBook.chapters.get(epubIndex).title;
+                } else {
+                    epubMode = false;
+                    epubBook = null;
+                    fullText = result instanceof String ? (String) result : "";
+                }
+                pageIndex = epubMode ? 0 : prefs.progress(path);
+                String anchor = getIntent().getStringExtra("importChapterTitle");
+                int importChapter = getIntent().getIntExtra("importChapter", -1);
+                int importCount = getIntent().getIntExtra("importChapterCount", -1);
+                double importProgress = getIntent().getDoubleExtra("importProgress", -1);
+                if (!epubMode) {
+                    if (anchor != null && anchor.length() > 0) pendingImportAnchor = anchor;
+                    if (importChapter >= 0 && importCount > 0) {
+                        pendingImportRatio = (importChapter + 0.5) / importCount;
+                        if (pendingImportRatio > 1) pendingImportRatio = 1;
+                    } else if (importProgress >= 0 && importProgress <= 1) {
+                        pendingImportRatio = importProgress;
+                    } else {
+                        pendingTextOffset = prefs.textOffset(path);
+                    }
+                }
+                repaginate();
+            }
+        }.execute();
+    }
+
+    private void loadEpubChapter(final int index) {
+        if (!epubMode || epubBook == null || epubFile == null) return;
+        if (index < 0 || index >= epubBook.chapters.size() || loadingChapter) return;
+        loadingChapter = true;
+        final int target = index;
+        new AsyncTask<Void, Void, String>() {
+            @Override protected String doInBackground(Void... ignored) {
+                try {
+                    return EpubReader.readChapter(epubFile, epubBook, target);
+                } catch (Exception e) {
+                    return "无法读取本章：" + e.getMessage();
+                }
+            }
+            @Override protected void onPostExecute(String text) {
+                loadingChapter = false;
+                if (isFinishing()) return;
+                settleReadTime();
+                epubIndex = target;
+                chapterIndex = target;
+                chapterTitle = epubBook.chapters.get(target).title;
+                fullText = text == null ? "" : text;
+                pageIndex = 0;
+                pendingTextOffset = -1;
+                pendingPrevChapterAtEnd = false;
+                prefs.setEpubChapter(bookPath, epubIndex);
+                repaginate();
+                saveProgress();
+            }
+        }.execute();
     }
 
     private void prepareOnline() {
@@ -391,7 +503,7 @@ public class ReaderActivity extends Activity {
                 pageView.lineSpacing(), prefs.firstLineIndent(),
                 pageView.paragraphSpacing(), prefs.justifyText());
         if (pagination.pages.isEmpty()) return;
-        if (!onlineMode) pageIndex = resolveImportedPage();
+        if (!onlineMode && !epubMode) pageIndex = resolveImportedPage();
         if (pendingBookmarkPage >= 0) {
             pageIndex = Math.min(pendingBookmarkPage, pagination.pages.size() - 1);
             pendingBookmarkPage = -1;
@@ -445,8 +557,58 @@ public class ReaderActivity extends Activity {
             topBookView.setText(bookTitle);
         }
         Paginator.Line[] lines = pagination.pages.get(pageIndex);
+        String clock = new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date());
         pageView.setContent(bookTitle, chapterTitle, lines, pageIndex,
-                pagination.pages.size(), animation, fillSource);
+                pagination.pages.size(), animation, fillSource,
+                statusBookProgress(), chapterIndex, statusChapterCount(),
+                clock, batteryLevel, batteryCharging, prefs.keepScreenOn());
+    }
+
+    /** 全书阅读百分比（0~1）：在线/epub 按章节与章内页占比，本地 TXT 按字符偏移估算。 */
+    private float statusBookProgress() {
+        try {
+            float pageRatio = (pageIndex + 1f) / Math.max(1, pagination.pages.size());
+            int total = 0;
+            float pos = 0f;
+            if (onlineMode) {
+                total = onlineBook != null ? onlineBook.chapterTotal : 0;
+                pos = chapterIndex + pageRatio;
+            } else if (epubMode) {
+                total = epubBook != null ? epubBook.chapters.size() : 0;
+                pos = chapterIndex + pageRatio;
+            } else {
+                if (fullText.length() == 0) return 0f;
+                Paginator.Line[] lines = pagination.pages.get(
+                        Math.min(pageIndex, pagination.pages.size() - 1));
+                String first = "";
+                for (Paginator.Line l : lines) {
+                    if (l.text != null) {
+                        String s = l.text.trim();
+                        if (s.length() > 0) {
+                            first = s.substring(0, Math.min(8, s.length()));
+                            break;
+                        }
+                    }
+                }
+                if (first.length() > 0) {
+                    int off = fullText.indexOf(first, Math.max(0, localScanOffset));
+                    if (off < 0) { localScanOffset = 0; off = fullText.indexOf(first); }
+                    if (off >= 0) {
+                        localScanOffset = off;
+                        return Math.min(1f, (float) off / fullText.length());
+                    }
+                }
+                return Math.min(1f, (chapterIndex + pageRatio) / Math.max(1, statusChapterCount()));
+            }
+            if (total > 0) return Math.min(1f, pos / total);
+        } catch (Exception ignored) {}
+        return 0f;
+    }
+
+    private int statusChapterCount() {
+        if (onlineMode) return onlineBook != null ? Math.max(0, onlineBook.chapterTotal) : 0;
+        if (epubMode) return epubBook != null ? epubBook.chapters.size() : 0;
+        return chapters.size() > 1 ? chapters.size() : 0;
     }
 
     private void nextPage() {
@@ -457,9 +619,10 @@ public class ReaderActivity extends Activity {
             saveProgress();
             render(prefs.pageTurn());
             einkTick();
-        } else if (onlineMode && prefs.continuousReading() && chapterIndex + 1 < chapters.size()) {
+        } else if ((onlineMode || epubMode) && prefs.continuousReading()
+                && chapterIndex + 1 < chapterCount()) {
             settleReadTime();
-            loadChapter(chapterIndex + 1);
+            gotoChapter(chapterIndex + 1);
         } else {
             Toast.makeText(this, "已是最后一页", Toast.LENGTH_SHORT).show();
         }
@@ -473,13 +636,22 @@ public class ReaderActivity extends Activity {
             saveProgress();
             render(prefs.pageTurn());
             einkTick();
-        } else if (onlineMode && chapterIndex > 0) {
+        } else if ((onlineMode || epubMode) && chapterIndex > 0) {
             settleReadTime();
             pendingPrevChapterAtEnd = true;
-            loadChapter(chapterIndex - 1);
+            gotoChapter(chapterIndex - 1);
         } else {
             Toast.makeText(this, "已是第一页", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private int chapterCount() {
+        return epubMode ? (epubBook == null ? 0 : epubBook.chapters.size()) : chapters.size();
+    }
+
+    private void gotoChapter(int index) {
+        if (epubMode) loadEpubChapter(index);
+        else if (onlineMode) loadChapter(index);
     }
 
     private void einkTick() {
@@ -515,6 +687,7 @@ public class ReaderActivity extends Activity {
             long off = pagination != null ? pagination.sourceOffsetForPage(pageIndex) : -1;
             onlineLib.saveProgress(onlineId, chapterIndex, pageIndex, id, chapterTitle, total, off);
         } else if (bookPath.length() > 0) {
+            if (epubMode) prefs.setEpubChapter(bookPath, epubIndex);
             prefs.setProgress(bookPath, pageIndex);
             long off = pagination != null ? pagination.sourceOffsetForPage(pageIndex) : -1;
             prefs.setTextOffset(bookPath, off);
@@ -526,8 +699,8 @@ public class ReaderActivity extends Activity {
             case Prefs.ZONE_PREV: prevPage(); break;
             case Prefs.ZONE_NEXT: nextPage(); break;
             case Prefs.ZONE_MENU: toggleMenu(); break;
-            case Prefs.ZONE_PREV_CH: if (onlineMode) loadChapter(chapterIndex - 1); break;
-            case Prefs.ZONE_NEXT_CH: if (onlineMode) loadChapter(chapterIndex + 1); break;
+            case Prefs.ZONE_PREV_CH: if (onlineMode || epubMode) gotoChapter(chapterIndex - 1); break;
+            case Prefs.ZONE_NEXT_CH: if (onlineMode || epubMode) gotoChapter(chapterIndex + 1); break;
             case Prefs.ZONE_TOC: showToc(); break;
             default: break;
         }
@@ -556,6 +729,7 @@ public class ReaderActivity extends Activity {
 
     @Override
     protected void onPause() {
+        try { unregisterReceiver(batteryReceiver); } catch (Exception ignored) {}
         saveProgress();
         settleReadTime(); // 结算最后一次翻页到退出的间隔（60 秒上限），挂机不整段累加
         lastTurnMs = 0;
@@ -579,6 +753,7 @@ public class ReaderActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        registerBatteryReceiver();
         lastTurnMs = System.currentTimeMillis();
         applyStyle();
         repaginate();
@@ -594,7 +769,7 @@ public class ReaderActivity extends Activity {
             case 5: showPageTurn(); break;
             case 6: showCacheMenu(); break;
             case 7: toggleAutoRead(); break;
-            case 8: startActivity(new Intent(this, ReaderSettingsActivity.class)); break;
+            case 8: showLayoutSheet(); break;
             case 9: openListenMode(); break;   // 听书（TTS 朗读当前章）
             case 10: toggleShelfFromReader(); break;
             case 11: finish(); break;
@@ -605,7 +780,7 @@ public class ReaderActivity extends Activity {
     /** 阅读页手动加书架 / 移出书架（在线书；阅读本身不自动入架）。 */
     private void toggleShelfFromReader() {
         if (!onlineMode || onlineBook == null) {
-            Toast.makeText(this, "本机 TXT 已在书架中", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "本机书籍已在书架中", Toast.LENGTH_SHORT).show();
             return;
         }
         boolean next = !onlineBook.inShelf;
@@ -625,6 +800,24 @@ public class ReaderActivity extends Activity {
     }
 
     private void showToc() {
+        if (epubMode) {
+            if (epubBook == null || epubBook.chapters.isEmpty()) {
+                Toast.makeText(this, "目录尚未加载", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final String[] names = new String[epubBook.chapters.size()];
+            for (int i = 0; i < epubBook.chapters.size(); i++) {
+                names[i] = epubBook.chapters.get(i).title;
+            }
+            new InkDialog(this).setTitle("目录")
+                .setSingleChoiceItems(names, epubIndex, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        loadEpubChapter(which);
+                        d.dismiss();
+                    }
+                }).show();
+            return;
+        }
         if (onlineMode) {
             if (chapters.isEmpty()) { Toast.makeText(this, "目录尚未加载", Toast.LENGTH_SHORT).show(); return; }
             final String[] names = new String[chapters.size()];
@@ -710,16 +903,198 @@ public class ReaderActivity extends Activity {
     }
 
     private void showLineSpacing() {
-        final float[] values = {1.2f, 1.4f, 1.55f, 1.7f, 2.0f};
-        String[] labels = {"紧凑", "标准", "默认 1.55", "宽松", "很宽松"};
-        new InkDialog(this).setTitle("行距")
-            .setItems(labels, new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int which) {
-                    prefs.setLineSpacing(values[which]);
-                    applyStyle();
-                    repaginate();
-                }
-            }).show();
+        new FloatStepper(this, "行距", prefs.lineSpacing(), 1.0f, 3.0f, 0.05f, "",
+                new FloatStepper.Listener() {
+                    @Override public void onValue(float value) {
+                        applyStyleAndKeepPosition();
+                    }
+                }).show();
+    }
+
+    /** 排版调整后即时重排，并尽量钉住当前阅读到的正文位置。 */
+    private void applyStyleAndKeepPosition() {
+        long off = pagination != null ? pagination.sourceOffsetForPage(pageIndex) : -1;
+        applyStyle();
+        if (off >= 0) pendingTextOffset = off;
+        repaginate();
+    }
+
+    private interface FloatConsumer { void accept(float value); }
+
+    /** 阅读页贴底排版弹窗：上方正文实时可见，字号/行距/段距/边距/加粗调整即时生效。 */
+    private void showLayoutSheet() {
+        final Dialog sheet = new Dialog(this, R.style.InkDialog);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Theme.BG[0]);
+        root.setPadding(dp(14), dp(10), dp(14), dp(12));
+
+        TextView title = new TextView(this);
+        title.setText("排版设置 · 实时预览");
+        InkUI.setSp(title, 16);
+        title.setTextColor(Theme.TEXT[0]);
+        title.setPadding(dp(2), 0, 0, dp(8));
+        root.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        stepRow(root, "字号", prefs.textSize(), 5f, 50f, 1f, "", 0,
+                new FloatConsumer() {
+                    @Override public void accept(float v) {
+                        prefs.setTextSize((int) v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        stepRow(root, "行距", prefs.lineSpacing(), 1.0f, 3.0f, 0.05f, "", 2,
+                new FloatConsumer() {
+                    @Override public void accept(float v) {
+                        prefs.setLineSpacing(v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        stepRow(root, "段距", prefs.paragraphSpacing(), 0f, 3.0f, 0.05f, "", 2,
+                new FloatConsumer() {
+                    @Override public void accept(float v) {
+                        prefs.setParagraphSpacing(v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        stepRow(root, "左右边距", prefs.marginH(), 0f, 80f, 2f, " px", 0,
+                new FloatConsumer() {
+                    @Override public void accept(float v) {
+                        prefs.setMarginH((int) v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        checkRow(root, "字体加粗", prefs.boldText(),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton b, boolean v) {
+                        prefs.setBoldText(v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        checkRow(root, "首行缩进", prefs.firstLineIndent(),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton b, boolean v) {
+                        prefs.setFirstLineIndent(v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        checkRow(root, "两端对齐", prefs.justifyText(),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton b, boolean v) {
+                        prefs.setJustifyText(v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+        checkRow(root, "底部状态栏", prefs.showReaderStatus(),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton b, boolean v) {
+                        prefs.setShowReaderStatus(v);
+                        applyStyleAndKeepPosition();
+                    }
+                });
+
+        Button done = new Button(this);
+        done.setText("完成");
+        done.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sheet.dismiss(); }
+        });
+        root.addView(done, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        sheet.setContentView(root);
+        InkUI.apply(root);
+        sheet.setCanceledOnTouchOutside(true);
+        sheet.show();
+        InkUI.styleDialog(sheet);
+        Window w = sheet.getWindow();
+        if (w != null) {
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.gravity = Gravity.BOTTOM;
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            w.setAttributes(lp);
+        }
+    }
+
+    private TextView stepRow(LinearLayout parent, String label, float initial,
+                             final float min, final float max, final float step,
+                             final String unit, final int decimals,
+                             final FloatConsumer setter) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(3), 0, dp(3));
+
+        TextView name = new TextView(this);
+        name.setText(label);
+        InkUI.setSp(name, 14);
+        name.setTextColor(Theme.TEXT[0]);
+        name.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
+        row.addView(name);
+
+        final Button minus = new Button(this);
+        minus.setText("−");
+        minus.setLayoutParams(new LinearLayout.LayoutParams(dp(46),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        minus.setPadding(0, 0, 0, 0);
+
+        final TextView val = new TextView(this);
+        val.setGravity(Gravity.CENTER);
+        InkUI.setSp(val, 14);
+        val.setTextColor(Theme.TEXT[0]);
+        val.setLayoutParams(new LinearLayout.LayoutParams(dp(66),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Button plus = new Button(this);
+        plus.setText("＋");
+        plus.setLayoutParams(new LinearLayout.LayoutParams(dp(46),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        plus.setPadding(0, 0, 0, 0);
+
+        final float[] cur = {initial};
+        final Runnable refresh = new Runnable() {
+            @Override public void run() {
+                val.setText(String.format(Locale.CHINA, decimals == 0 ? "%.0f" : "%.2f", cur[0]) + unit);
+                minus.setEnabled(cur[0] > min + 0.001f);
+                plus.setEnabled(cur[0] < max - 0.001f);
+            }
+        };
+        minus.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                cur[0] = Math.max(min, Math.round((cur[0] - step) * 100f) / 100f);
+                refresh.run();
+                setter.accept(cur[0]);
+            }
+        });
+        plus.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                cur[0] = Math.min(max, Math.round((cur[0] + step) * 100f) / 100f);
+                refresh.run();
+                setter.accept(cur[0]);
+            }
+        });
+        row.addView(minus);
+        row.addView(val);
+        row.addView(plus);
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        refresh.run();
+        return val;
+    }
+
+    private void checkRow(LinearLayout parent, String label, boolean checked,
+                          CompoundButton.OnCheckedChangeListener listener) {
+        CheckBox c = new CheckBox(this);
+        c.setText(label);
+        InkUI.setSp(c, 14);
+        c.setTextColor(Theme.TEXT[0]);
+        c.setChecked(checked);
+        c.setPadding(dp(6), dp(2), dp(6), dp(2));
+        c.setOnCheckedChangeListener(listener);
+        parent.addView(c, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private String bookKey() {
@@ -811,11 +1186,13 @@ public class ReaderActivity extends Activity {
             Toast.makeText(this, "本机 TXT 已保存在本地", Toast.LENGTH_SHORT).show();
             return;
         }
-        String[] items = {"缓存后 20 章", "缓存全书", "导出合并 TXT 到书架", "清除已缓存章节"};
+        String[] items = {"缓存后 20 章", "缓存全书", "导出合并 TXT 到书架", "清除已缓存章节", "后台缓存窗口"};
         new InkDialog(this).setTitle("章节缓存")
             .setItems(items, new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int which) {
-                    if (which == 3) {
+                    if (which == 4) {
+                        startActivity(new Intent(ReaderActivity.this, CacheStatusActivity.class));
+                    } else if (which == 3) {
                         onlineLib.clearCache(onlineId);
                         Toast.makeText(ReaderActivity.this, "缓存已清除", Toast.LENGTH_SHORT).show();
                     } else if (which == 2) {
@@ -830,21 +1207,10 @@ public class ReaderActivity extends Activity {
 
     private void cacheChapters(final int from, final int count) {
         if (chapters.isEmpty()) return;
-        final android.app.Dialog pd = InkProgress.showDeterminate(
-                this, "缓存章节", Math.max(1, Math.min(count, chapters.size() - from)), false);
-        new AsyncTask<Void, Integer, Integer>() {
-            @Override protected Integer doInBackground(Void... params) {
-                return onlineLib.cacheRange(onlineBook, chapters, from, count,
-                        new OnlineLibrary.ProgressCallback() {
-                            @Override public void onProgress(int done, int total) { publishProgress(done); }
-                        });
-            }
-            @Override protected void onProgressUpdate(Integer... vals) { InkProgress.progress(pd, vals[0]); }
-            @Override protected void onPostExecute(Integer done) {
-                pd.dismiss();
-                Toast.makeText(ReaderActivity.this, "已缓存 " + done + " 章", Toast.LENGTH_SHORT).show();
-            }
-        }.execute();
+        int n = Math.max(0, Math.min(count, chapters.size() - from));
+        if (CacheManager.start(this, bookTitle, onlineLib, onlineBook, chapters, from, n, null)) {
+            CacheManager.showProgressDialog(this);
+        }
     }
 
     private void exportTxt() {

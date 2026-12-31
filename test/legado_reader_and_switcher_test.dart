@@ -25,6 +25,18 @@ void main() {
     ),
   );
 
+  const exploreLegado = LegadoBookSource(
+    bookSourceUrl: 'https://explore.example.test',
+    bookSourceName: '带发现社区源',
+    exploreUrl: '男生::https://explore.example.test/man',
+    searchUrl: 'https://explore.example.test/s?q={{key}}',
+    ruleSearch: LegadoSearchRule(
+      bookList: '.item',
+      name: 'a@text',
+      bookUrl: 'a@href',
+    ),
+  );
+
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     LegadoSourceStore.instance.resetForTest();
@@ -59,7 +71,10 @@ void main() {
   testWidgets(
     'BookSourceSwitcherChip switches between default, Legado, and WASM sources side-by-side',
     (tester) async {
-      await LegadoSourceStore.instance.upsertAll([searchOnlyLegado]);
+      await LegadoSourceStore.instance.upsertAll([
+        searchOnlyLegado,
+        exploreLegado,
+      ]);
       await PluginManager.instance.setActiveSource(null);
       await LegadoSourceStore.instance.setActiveSource(null);
 
@@ -74,14 +89,23 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('内置默认（番茄）'), findsOneWidget);
-      expect(find.text('Legado JSON 书源（社区规则）'), findsOneWidget);
+      expect(find.text('Legado / 订阅书源集合'), findsOneWidget);
       expect(find.text('WASM 书源插件（并列切换）'), findsOneWidget);
-      expect(find.text('纯搜索社区源'), findsOneWidget);
+      // 首页切换面板不再默认展开书源列表，统一收进「书源集合」入口。
+      expect(find.text('书源集合'), findsOneWidget);
+      expect(find.text('纯搜索社区源'), findsNothing);
+      expect(find.text('带发现社区源'), findsNothing);
 
-      await tester.tap(find.text('纯搜索社区源'));
+      await tester.tap(find.text('书源集合'));
+      await tester.pumpAndSettle();
+      expect(find.text('书源集合（2）'), findsOneWidget);
+      expect(find.text('纯搜索社区源'), findsOneWidget);
+      expect(find.text('带发现社区源'), findsOneWidget);
+
+      await tester.tap(find.text('带发现社区源'));
       await tester.pumpAndSettle();
 
-      expect(LegadoSourceStore.instance.activeSource?.bookSourceName, '纯搜索社区源');
+      expect(LegadoSourceStore.instance.activeSource?.bookSourceName, '带发现社区源');
       expect(PluginManager.instance.activePlugin, isNull);
     },
   );

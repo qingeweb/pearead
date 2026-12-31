@@ -80,6 +80,14 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- 开源阅读 yuedu:// 一键导入链接：点击后可选择梨子阅读打开订阅源规则 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="yuedu" android:host="rsssource"/>
+                <data android:scheme="yuedu" android:host="booksource"/>
+            </intent-filter>
         </activity>
         <activity-alias
             android:name=".LauncherDefault"

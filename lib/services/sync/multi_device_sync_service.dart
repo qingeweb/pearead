@@ -37,6 +37,18 @@ import 'cloud_sync_transport.dart';
 import 'sync_settings_store.dart';
 import 'upstream_webdav_exchange.dart';
 
+typedef _FusedPrepare = ({
+  SyncDocument merged,
+  SyncSnapshot snapshot,
+  SyncSlot outgoing,
+  String fingerprint,
+  Uint8List bytes,
+  int sequence,
+  String documentJson,
+  String? baselineJson,
+  Map<String, String> reasons,
+});
+
 String newSyncIdentity() => List.generate(
   16,
   (_) => Random.secure().nextInt(256),
@@ -158,6 +170,14 @@ class MultiDeviceSyncService extends ChangeNotifier
 
   SyncDocument _document = SyncDocument();
   SyncSnapshot _baseline = SyncSnapshot({});
+  // 基线 JSON 按修订号缓存：低配机上一轮同步里 _persist 会被调用 2~4 次，
+  // 复用同一次 worker 算出的规范 JSON 可省去重复全量序列化与 isolate 深拷贝。
+  int _baselineRevision = 0;
+  int _cachedBaselineRevision = -1;
+  String? _cachedBaselineJson;
+  String? _cachedDocumentJson;
+  int _cachedDocumentRevision = -1;
+  int _documentRevision = 0;
   String _actor = '', _profile = '';
   int _sequence = 0, _failures = 0;
   String _published = '';
@@ -169,6 +189,11 @@ class MultiDeviceSyncService extends ChangeNotifier
   @override
   bool get enabled => _config['enabled'] == 'true' && !needsWebDavReview;
   bool get ready => _ready;
+  /// 打开同步设置页期间暂停一切自动同步，只有手动点「立即同步」才发起。
+  bool pauseAutoSync = false;
+  /// 本机 8 位同步设备码，用于局域网区分不同安装（不展示具体设备型号）。
+  String get deviceCode =>
+      _actor.length >= 8 ? _actor.substring(0, 8) : '';
   @override
   bool busy = false;
   bool _configuring = false;
@@ -176,7 +201,6 @@ class MultiDeviceSyncService extends ChangeNotifier
   Future<void>? _running;
   Timer? _timer;
   Timer? _webDavPoll;
-  DateTime? _lastPrune;
 
   /// 定时自动备份：按用户设定的间隔、仅在网络可达时触发一次同步。
   static const _autoSyncIntervalKey = 'autoSyncIntervalMinutes';
@@ -186,6 +210,8 @@ class MultiDeviceSyncService extends ChangeNotifier
   StreamSubscription<BoxEvent>? _historySubscription;
   DateTime? _lastAttempt;
   SyncTransport? _activeTransport;
+  /// 一次性局域网/本机目录传输覆盖，不改写用户持久化的云盘配置。
+  SyncTransport? _overrideTransport;
   UpstreamWebDavExchange? _activeUpstream;
   bool _stopping = false;
   bool _journalDirty = false;
@@ -326,6 +352,8 @@ class MultiDeviceSyncService extends ChangeNotifier
   void _applyPreparedProfile(_PreparedProfile prepared) {
     _document = prepared.document;
     _baseline = prepared.baseline;
+    _documentRevision++;
+    _baselineRevision++;
     _actor = prepared.actor;
     _sequence = prepared.sequence;
     _published = prepared.published;
@@ -338,7 +366,34 @@ class MultiDeviceSyncService extends ChangeNotifier
   }
 
   Map<String, dynamic>? _pendingRecovery;
-  Future<void> _persist({Map<String, dynamic>? pending}) async {
+  void _replaceBaselineDomain(SyncSnapshot desired, String domain) {
+    _baseline.replaceDomain(desired, domain);
+    _baselineRevision++;
+  }
+
+  /// 把后台 worker 已算出的规范 JSON 交给本地持久化缓存，
+  /// 只有 document/baseline 修订号都未变时才可复用，避免脏写。
+  void _rememberEncoded({
+    required int documentRevision,
+    required int baselineRevision,
+    String? documentJson,
+    String? baselineJson,
+  }) {
+    if (documentJson != null && documentRevision == _documentRevision) {
+      _cachedDocumentJson = documentJson;
+      _cachedDocumentRevision = documentRevision;
+    }
+    if (baselineJson != null && baselineRevision == _baselineRevision) {
+      _cachedBaselineJson = baselineJson;
+      _cachedBaselineRevision = baselineRevision;
+    }
+  }
+
+  Future<void> _persist({
+    Map<String, dynamic>? pending,
+    String? documentJson,
+    String? baselineJson,
+  }) async {
     final prepared = (
       actor: _actor,
       document: _document,
@@ -350,9 +405,44 @@ class MultiDeviceSyncService extends ChangeNotifier
       pending: pending,
       slotFingerprints: _slotFingerprints,
     );
+    final documentRevision = _documentRevision;
+    final baselineRevision = _baselineRevision;
+    var docJson = documentJson;
+    if (docJson == null &&
+        _cachedDocumentRevision == documentRevision) {
+      docJson = _cachedDocumentJson;
+    }
+    var baseJson = baselineJson;
+    if (baseJson == null &&
+        _cachedBaselineRevision == baselineRevision) {
+      baseJson = _cachedBaselineJson;
+    }
+    if (docJson == null || baseJson == null) {
+      final computed = await SyncWorker.instance
+          .run<({String? documentJson, String? baselineJson})>(
+        EncodeProfileStringsWork(
+          prepared,
+          needDocument: docJson == null,
+          needBaseline: baseJson == null,
+        ),
+      );
+      docJson ??= computed.documentJson;
+      baseJson ??= computed.baselineJson;
+    }
+    _rememberEncoded(
+      documentRevision: documentRevision,
+      baselineRevision: baselineRevision,
+      documentJson: docJson,
+      baselineJson: baseJson,
+    );
     final includeUpstream = _config['provider'] == 'webdav';
     final encoded = await SyncWorker.instance.run<String>(
-      EncodeProfileWork(prepared, includeUpstream),
+      EncodeProfileWork(
+        prepared,
+        includeUpstream,
+        documentJson: docJson,
+        baselineJson: baseJson,
+      ),
     );
     await _box!.put(_profile, encoded);
     await _box!.flush();
@@ -559,9 +649,8 @@ class MultiDeviceSyncService extends ChangeNotifier
       notifyListeners();
       return;
     }
-    // 定时备份走 sync() 而不是前台限定的 _autoSync()：后台联网时也应完成。
-    // 多端合并本身带冲突裁决 + 同步前快照，后台合并同样安全。
-    await sync();
+    // 定时备份同样受「同步设置页暂停自动同步」约束，避免打开页面就触发同步。
+    await _autoSync();
   }
 
   Future<void> _saveProviderConfigs() => _secrets.write(
@@ -617,7 +706,9 @@ class MultiDeviceSyncService extends ChangeNotifier
   late final _captureWork = CoalescedSyncWork(
     enqueue: (action) => _serial(action),
     run: () async {
-      if (!enabled || !ready || _stopping) return;
+      // 同步流程内部已有 _capture，跳过同步期间由阅读进度/书架事件
+      // 排入的重复全量扫描，避免低配机在同步时持续卡顿。
+      if (!enabled || !ready || _stopping || _running != null) return;
       try {
         await _capture();
       } catch (_) {
@@ -647,7 +738,7 @@ class MultiDeviceSyncService extends ChangeNotifier
   }
 
   void _schedule() {
-    if (_timer?.isActive ?? false) return;
+    if (pauseAutoSync || (_timer?.isActive ?? false)) return;
     // Local scans coalesce independently; throttle network writes while a
     // player updates its position every few seconds.
     final elapsed = DateTime.now().difference(_lastAttempt ?? DateTime(2000));
@@ -873,7 +964,9 @@ class MultiDeviceSyncService extends ChangeNotifier
         wall: wall,
       );
     }
+    if (changed) _documentRevision++;
     _baseline = current;
+    _baselineRevision++;
     _pendingRecovery = null;
     // Also persist recovery reconciliation when it produced no new operation.
     _journalDirty =
@@ -888,12 +981,26 @@ class MultiDeviceSyncService extends ChangeNotifier
   }
 
   SyncTransport _transport() {
-    return transportFor(_config);
+    return _overrideTransport ?? transportFor(_config);
+  }
+
+  /// 使用指定传输执行一次完整 CRDT 合并，且不更改已保存的云盘配置。
+  Future<void> syncWithTransport(SyncTransport transport) {
+    if (!ready || _stopping || _configuring) return Future.value();
+    if (_running != null) return _running!;
+    final previous = _overrideTransport;
+    _overrideTransport = transport;
+    final future = _sync().whenComplete(() {
+      _overrideTransport = previous;
+    });
+    _running = future;
+    return future.whenComplete(() => _running = null);
   }
 
   Future<void> _autoSync() {
     final state = WidgetsBinding.instance.lifecycleState;
-    if (!enabled ||
+    if (pauseAutoSync ||
+        !enabled ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
@@ -905,8 +1012,8 @@ class MultiDeviceSyncService extends ChangeNotifier
   @override
   Future<void> sync() {
     if (!ready ||
-        !hasSelectedSyncBackend ||
-        needsWebDavReview ||
+        (_overrideTransport == null && !hasSelectedSyncBackend) ||
+        (_overrideTransport == null && needsWebDavReview) ||
         _stopping ||
         _configuring) {
       return Future.value();
@@ -917,7 +1024,7 @@ class MultiDeviceSyncService extends ChangeNotifier
     return future.whenComplete(() => _running = null);
   }
 
-  Future<void> _applyMerged(SyncSnapshot desired) async {
+  Future<void> _applyMerged(SyncSnapshot desired, {String? documentJson}) async {
     final backup = await prepareMergedSyncApply(desired, _baseline);
     if (backup == null) return;
     // Capture a local pre-sync snapshot before mutating local stores so the
@@ -932,7 +1039,7 @@ class MultiDeviceSyncService extends ChangeNotifier
     }
     // Write the intent first so a process death cannot turn a downloaded
     // deletion into a fresh local add on next startup.
-    await _persist(pending: desired.values);
+    await _persist(pending: desired.values, documentJson: documentJson);
     _pendingRecovery = desired.values;
     try {
       final shelfApplied = await ShelfStore.instance.applySyncedRecords(
@@ -941,7 +1048,7 @@ class MultiDeviceSyncService extends ChangeNotifier
           LibraryBackup.capture(shelf: shelf, history: [], watched: {}),
         ).sameDomain(_baseline, 's|'),
       );
-      if (shelfApplied) _baseline.replaceDomain(desired, 's|');
+      if (shelfApplied) _replaceBaselineDomain(desired, 's|');
       final libraryApplied = await LibraryStore.instance.applySyncedRecords(
         history: backup.history,
         watched: backup.watched,
@@ -958,8 +1065,8 @@ class MultiDeviceSyncService extends ChangeNotifier
         },
       );
       if (libraryApplied) {
-        _baseline.replaceDomain(desired, 'h|');
-        _baseline.replaceDomain(desired, 'w|');
+        _replaceBaselineDomain(desired, 'h|');
+        _replaceBaselineDomain(desired, 'w|');
       }
 
       // Expanded sync domains: reading stats, groups, marks, rules, themes, settings.
@@ -970,7 +1077,7 @@ class MultiDeviceSyncService extends ChangeNotifier
             kinds: stats.kinds,
           );
         }
-        _baseline.replaceDomain(desired, 'rt|');
+        _replaceBaselineDomain(desired, 'rt|');
       }
       if ((!desired.sameDomain(_baseline, 'gp|') ||
               !desired.sameDomain(_baseline, 'ga|')) &&
@@ -978,8 +1085,8 @@ class MultiDeviceSyncService extends ChangeNotifier
         if (backup.groups.isNotEmpty) {
           await ShelfGroupStore.instance.mergeBackup(backup.groups);
         }
-        _baseline.replaceDomain(desired, 'gp|');
-        _baseline.replaceDomain(desired, 'ga|');
+        _replaceBaselineDomain(desired, 'gp|');
+        _replaceBaselineDomain(desired, 'ga|');
       }
       if (!desired.sameDomain(_baseline, 'bm|') ||
           !desired.sameDomain(_baseline, 'up|') ||
@@ -996,23 +1103,23 @@ class MultiDeviceSyncService extends ChangeNotifier
             );
           }
         }
-        _baseline.replaceDomain(desired, 'bm|');
-        _baseline.replaceDomain(desired, 'up|');
-        _baseline.replaceDomain(desired, 'ur|');
+        _replaceBaselineDomain(desired, 'bm|');
+        _replaceBaselineDomain(desired, 'up|');
+        _replaceBaselineDomain(desired, 'ur|');
       }
       if (!desired.sameDomain(_baseline, 'tr|') ||
           !desired.sameDomain(_baseline, 'trm|')) {
         if (backup.textReplacements case final tr? when !tr.isEmpty) {
           await TextReplacementStore.instance.mergeBackup(tr);
         }
-        _baseline.replaceDomain(desired, 'tr|');
-        _baseline.replaceDomain(desired, 'trm|');
+        _replaceBaselineDomain(desired, 'tr|');
+        _replaceBaselineDomain(desired, 'trm|');
       }
       // 旧云端快照里的主题记录只推进基线，不再应用到本机；短剧入口同理被白名单忽略。
       if (!desired.sameDomain(_baseline, 'th|') ||
           !desired.sameDomain(_baseline, 'thp|')) {
-        _baseline.replaceDomain(desired, 'th|');
-        _baseline.replaceDomain(desired, 'thp|');
+        _replaceBaselineDomain(desired, 'th|');
+        _replaceBaselineDomain(desired, 'thp|');
       }
       final settingsChanged = !desired.sameDomain(_baseline, 'st|');
       if (settingsChanged) {
@@ -1023,11 +1130,11 @@ class MultiDeviceSyncService extends ChangeNotifier
           }
           await PortableSettingsStore.reloadAllInMemoryStores(sp);
         } catch (_) {}
-        _baseline.replaceDomain(desired, 'st|');
+        _replaceBaselineDomain(desired, 'st|');
       }
 
       _pendingRecovery = null;
-      await _persist();
+      await _persist(documentJson: documentJson);
       await _capture(); // Capture user writes that raced the conditional apply.
     } catch (_) {
       if (snapshot != null) {
@@ -1073,7 +1180,7 @@ class MultiDeviceSyncService extends ChangeNotifier
       mark('capture1');
       status = '正在读取云端记录…';
       notifyListeners();
-      if (_config['provider'] == 'webdav') {
+      if (_overrideTransport == null && _config['provider'] == 'webdav') {
         final upstream = UpstreamWebDavExchange.connect(
           _upstreamConfig(_config),
         );
@@ -1116,14 +1223,15 @@ class MultiDeviceSyncService extends ChangeNotifier
       }
       transport = _transport();
       _activeTransport = transport;
-      // 阿里云盘每槽「取下载链接 + 下载」是两次 HTTPS 往返；3 路并发在 RK3566
-      // 等低配机上比 6 路更稳，避免 TLS/DNS 争用导致超时重试。
+      // 每槽「取下载链接 + 下载」是两次 HTTPS 往返；只拉取最近活跃设备的少量槽，
+      // 6 路并发可把下载轮次压到一次，解码仍单路执行。
       final exchange = SyncExchange(
         transport,
-        parallelReads: transport is AliSyncTransport ? 3 : 1,
+        parallelReads: 6,
+        selfActor: _actor,
       );
-      final slots = await exchange
-          .readAll(
+      final rawRead = await exchange
+          .readRaw(
             prepare: _config['provider'] != 'webdav-compat',
             cachedFingerprints: _slotFingerprints,
             mark: mark,
@@ -1138,87 +1246,154 @@ class MultiDeviceSyncService extends ChangeNotifier
               '读取云端记录超时，已保留本机记录，将自动重试',
             ),
           );
-      slotCount = slots.length;
+      slotCount = rawRead.toRead.length;
       skippedSlots = exchange.unchangedSlots.length;
       mark('read');
       status = '正在合并多端记录…';
       notifyListeners();
-      // readAll 已经取过指纹，直接复用，避免多一次目录列举。
+      // readRaw 已经取过指纹，直接复用，避免多一次目录列举。
       final currentFingerprints = exchange.lastFingerprints;
-      // readAll 在指纹全命中时返回空 Map，表示复用了本地已合并文档。
-      final skippedDownload = slots.isEmpty &&
+      // 指纹全命中时 toRead 为空，表示复用本地已合并文档。
+      final skippedDownload = rawRead.toRead.isEmpty &&
           currentFingerprints.isNotEmpty &&
           _slotFingerprints.isNotEmpty;
       late SyncSlot outgoing;
       late String fingerprint;
       late Uint8List encoded;
+      late String documentJson;
       await _serial(() async {
         await _capture();
-        final prepared = await SyncWorker.instance.run(
-          PreparePublishWork(
-            _document,
-            slots.values.toList(),
-            _actor,
-            _sequence,
-          ),
+        final local = _document;
+        final ordered = rawRead.toRead;
+        final raw = Map<String, Uint8List?>.of(rawRead.raw);
+        final docRev = _documentRevision;
+        final baseRev = _baselineRevision;
+        final baselineValues = Map<String, dynamic>.of(_baseline.values);
+        // 解压、解码、合并、指纹与编码一次在后台 worker 完成，
+        // 跨 isolate 只传压缩原始字节，避免多份完整 CRDT 文档反复深拷贝。
+        Future<_FusedPrepare> runFused() => SyncWorker.instance.run<_FusedPrepare>(
+              DecodeMergePublishWork(local, ordered, raw, _actor, _sequence, baselineValues),
+            );
+        var prepared = await runFused();
+        final reasons = Map<String, String>.of(prepared.reasons);
+        for (final entry in reasons.entries) {
+          if (entry.value.startsWith('incompatible:')) {
+            exchange.obsoleteSlots.add(entry.key);
+          }
+        }
+        // 'empty' 是下载失败（readRaw 已按槽重试过），再补下失败时不能
+        // 触发整份融合重跑；只有「拿到字节但解码失败」的槽才值得重试。
+        final retryNames = reasons.entries
+            .where((entry) =>
+                !exchange.obsoleteSlots.contains(entry.key) &&
+                raw[entry.key] != null)
+            .map((entry) => entry.key)
+            .toList();
+        if (retryNames.isNotEmpty) {
+          raw.addAll(await exchange.downloadRaw(retryNames, retry: true));
+          final recovered = retryNames.where((name) => raw[name] != null).toList();
+          if (recovered.isNotEmpty) {
+            // 增量融合只解码新补下的槽，不把旧槽重复解压合并一遍。
+            prepared = await SyncWorker.instance.run<_FusedPrepare>(
+              MergeAdditionalSlotsWork(
+                prepared.merged,
+                recovered,
+                raw,
+                _actor,
+                prepared.sequence,
+                baselineValues,
+              ),
+            );
+            reasons
+              ..clear()
+              ..addAll(prepared.reasons);
+            mark('decodeRetry');
+          }
+        }
+        if (reasons.isNotEmpty) {
+          AppLog.w('sync', 'slotDecodeSkipped $reasons');
+        }
+        _rememberEncoded(
+          documentRevision: docRev,
+          baselineRevision: baseRev,
+          documentJson: prepared.documentJson,
+          baselineJson: prepared.baselineJson,
         );
+        documentJson = prepared.documentJson;
         _document = prepared.merged;
+        _documentRevision++;
         _sequence = prepared.sequence;
         outgoing = prepared.outgoing;
         fingerprint = prepared.fingerprint;
         encoded = prepared.bytes;
-        await _applyMerged(SyncSnapshot.fromDocument(prepared.merged));
+        // 快照已在后台 worker 里随合并一次算出，避免主线程再遍历整份 CRDT。
+        await _applyMerged(prepared.snapshot, documentJson: prepared.documentJson);
       });
       mark('merge');
       status = '正在写回云端…';
       notifyListeners();
-      // 锁屏/休眠会冻结整个进程，恢复后网络常常还没重连；此时继续写回
-      // 只会卡到超时并报整轮失败，直接快速失败让下一次同步接管。
-      // 合并是纯本地 worker 计算，正常远低于 12s；阈值收紧以缩短冻结后的等待。
+      // 合并是纯本地 CPU 计算，慢只代表低配机耗时，不代表同步失败。
+      // 以前在这里直接抛出「合并超时」会中止写回，使同步反复重试却永远
+      // 完不成、持续拖慢整机；现在只记录告警，继续把合并结果写回云端。
       final mergeElapsed =
           marks['merge']! - (marks['read'] ?? marks['capture1']!);
-      if (mergeElapsed > 12000) {
-        didPublish = false;
+      if (mergeElapsed > 110000) {
         AppLog.w(
           'sync',
-          'stalled merge=${mergeElapsed}ms total=${marks['merge']}ms',
+          'slow merge=${mergeElapsed}ms total=${marks['merge']}ms',
         );
-        throw const CloudTransientFailure('云盘连接中断，请稍后重试');
       }
       // Recreate our slots if a user intentionally changed/emptied the folder.
       // 逐槽跳过时本机槽未变则不必重复写回。
       final ownSlotsCached = exchange.unchangedSlots.contains('$_actor.a.json') &&
           exchange.unchangedSlots.contains('$_actor.b.json');
       didPublish = fingerprint != _published ||
-          (!skippedDownload && !slots.containsKey(_actor) && !ownSlotsCached);
+          (!skippedDownload &&
+              !rawRead.toRead.any((name) => name.startsWith(_actor)) &&
+              !ownSlotsCached);
       if (didPublish) {
         await exchange.publish(outgoing, encodedBytes: encoded);
       }
       mark('publish');
       if (currentFingerprints.isNotEmpty) {
-        _slotFingerprints = didPublish
+        final fresh = didPublish
             ? await transport.fingerprints()
             : currentFingerprints;
+        // 下载失败的槽不能进指纹缓存，否则下一轮会误判为「未变化」而永久漏同步。
+        _slotFingerprints = {
+          for (final entry in fresh.entries)
+            if (!exchange.failedDownloads.contains(entry.key)) entry.key: entry.value,
+        };
       }
       await _serial(() async {
         if (didPublish) _sequence = outgoing.sequence;
         _published = fingerprint;
         lastSuccess = DateTime.now();
-        await _persist();
-        if (syncJson(_document.toJson()) !=
-            syncJson(outgoing.document.toJson())) {
+        await _persist(documentJson: documentJson);
+        if (!sameSyncDocument(_document, outgoing.document)) {
           _schedule();
         }
       });
       mark('persist');
       // 写入人类可读的设备/备份时间清单（仅展示，失败不影响同步）。
       if (!skippedDownload && transport is WebDavSyncTransport) {
+        // 可读清单仅用于 WebDAV 目录浏览；只有这一路才需要解码原始槽头部信息。
+        final indexSlots = <SyncSlot>[];
+        for (final name in rawRead.toRead) {
+          final bytes = rawRead.raw[name];
+          if (bytes == null) continue;
+          try {
+            indexSlots.add(SyncSlot.decode(bytes, name));
+          } catch (_) {}
+        }
         await transport.writeReadableIndex(
-          buildReadableIndex(slots.values, outgoing),
+          buildReadableIndex(indexSlots, outgoing),
         );
       }
       await _pruneObsoleteSlots(transport, exchange.obsoleteSlots);
-      await _pruneStaleSlots(transport);
+      // 历史设备槽清理可能涉及几十次云端删除请求，放到同步结果之后异步执行，
+      // 不阻塞用户感知的同步完成时间与状态回调。
+      unawaited(_pruneStaleSlots(transport, exchange.lastSlotTimes));
       mark('done');
       AppLog.i(
         'sync',
@@ -1268,7 +1443,7 @@ class MultiDeviceSyncService extends ChangeNotifier
     }
   }
 
-  /// 同步成功后清理长期不用的历史设备槽，保留最近活跃 2 台与本机。
+  /// 同步成功后清理长期不用的历史设备槽，保留最近活跃 1 台与本机（共 2 台）。
   /// 清理失败绝不影响同步结果。
   /// 清理云端旧协议/格式不兼容的残留槽，避免每次同步重复下载解码。
   Future<void> _pruneObsoleteSlots(
@@ -1287,20 +1462,35 @@ class MultiDeviceSyncService extends ChangeNotifier
     }
   }
 
-  Future<void> _pruneStaleSlots(SyncTransport transport) async {
-    final last = _lastPrune;
-    if (last != null && DateTime.now().difference(last) < const Duration(hours: 24)) {
-      return;
-    }
+  bool _pruningStale = false;
+
+  Future<void> _pruneStaleSlots(
+    SyncTransport transport,
+    Map<String, DateTime> knownTimes,
+  ) async {
+    if (_pruningStale) return;
+    _pruningStale = true;
     try {
-      final updated = await transport.updatedAt();
+      final updated =
+          knownTimes.isNotEmpty ? knownTimes : await transport.updatedAt();
       if (updated.isEmpty) return;
       final victims = staleSlotsToDelete(updated, _actor);
+      var deleted = 0;
       for (final name in victims) {
-        await transport.delete(name);
+        try {
+          await transport.delete(name);
+          deleted++;
+        } catch (_) {
+          // 单个历史槽删除失败不阻断其余槽位清理。
+        }
       }
-      if (victims.isNotEmpty) _lastPrune = DateTime.now();
-    } catch (_) {}
+      if (deleted > 0) {
+        AppLog.i('sync', 'slotPrunedStale count=$deleted');
+      }
+    } catch (_) {
+    } finally {
+      _pruningStale = false;
+    }
   }
 
   /// 生成人类可读的同步清单：把每台设备的 32 位码映射成短标识，并给出

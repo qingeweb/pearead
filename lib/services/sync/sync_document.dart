@@ -4,7 +4,106 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 /// Deterministic JSON is shared by integrity checks and local change detection.
-String syncJson(Object? value) => jsonEncode(_sorted(value));
+///
+/// 直接在 StringBuffer 上输出规范 JSON，不再递归构造整棵排序后的中间
+/// Map/List 树再交给 jsonEncode。低配机（如 RK3566）上整份 CRDT 文档往往
+/// 数 MB，每轮同步会调用十余次；省掉中间对象分配可把序列化耗时压低数倍，
+/// 输出与 `jsonEncode(_sorted(value))` 逐字节一致。
+String syncJson(Object? value) {
+  final buffer = StringBuffer();
+  _writeCanonicalJson(value, buffer);
+  return buffer.toString();
+}
+
+/// 直接输出与 `syncJson(document.toJson())` 逐字节一致的规范文档 JSON，
+/// 不构造整棵 `toJson()` 中间 Map/List 树。低配机每轮同步要序列化多份
+/// 完整 CRDT 文档，省掉中间对象能显著降低峰值内存与 CPU 时间。
+String syncDocumentJson(SyncDocument document) {
+  final out = StringBuffer();
+  out.write('{"records":{');
+  final recordKeys = document.records.keys.toList()..sort();
+  for (var i = 0; i < recordKeys.length; i++) {
+    if (i > 0) out.write(',');
+    final key = recordKeys[i];
+    _writeJsonString(key, out);
+    out.write(':[');
+    final versions = document.records[key]!;
+    for (var j = 0; j < versions.length; j++) {
+      if (j > 0) out.write(',');
+      final v = versions[j];
+      out.write('{"actor":');
+      _writeJsonString(v.actor, out);
+      out.write(',"counter":');
+      out.write(v.counter);
+      out.write(',"seen":');
+      _writeCanonicalJson(v.seen, out);
+      out.write(',"value":');
+      _writeCanonicalJson(v.value, out);
+      out.write(',"wall":');
+      out.write(v.wall);
+      out.write('}');
+    }
+    out.write(']');
+  }
+  out.write('},"vector":');
+  _writeCanonicalJson(document.vector, out);
+  out.write('}');
+  return out.toString();
+}
+
+void _writeCanonicalJson(Object? value, StringBuffer out) {
+  if (value == null) {
+    out.write('null');
+  } else if (value is String) {
+    _writeJsonString(value, out);
+  } else if (value is num || value is bool) {
+    out.write(jsonEncode(value));
+  } else if (value is Map) {
+    final keys = value.keys.map((e) => e.toString()).toList()..sort();
+    out.write('{');
+    for (var i = 0; i < keys.length; i++) {
+      if (i > 0) out.write(',');
+      _writeJsonString(keys[i], out);
+      out.write(':');
+      _writeCanonicalJson(value[keys[i]], out);
+    }
+    out.write('}');
+  } else if (value is List) {
+    out.write('[');
+    for (var i = 0; i < value.length; i++) {
+      if (i > 0) out.write(',');
+      _writeCanonicalJson(value[i], out);
+    }
+    out.write(']');
+  } else {
+    // 交给 jsonEncode 抛出与原先一致的 JsonUnsupportedObjectError。
+    out.write(jsonEncode(value));
+  }
+}
+
+void _writeJsonString(String s, StringBuffer out) {
+  out.write('"');
+  var start = 0;
+  for (var i = 0; i < s.length; i++) {
+    final code = s.codeUnitAt(i);
+    if (code == 0x22 || code == 0x5c || code < 0x20) {
+      if (i > start) out.write(s.substring(start, i));
+      out.write(switch (code) {
+        0x22 => r'\"',
+        0x5c => r'\\',
+        0x08 => r'\b',
+        0x0c => r'\f',
+        0x0a => r'\n',
+        0x0d => r'\r',
+        0x09 => r'\t',
+        _ => '\\u${code.toRadixString(16).padLeft(4, '0')}',
+      });
+      start = i + 1;
+    }
+  }
+  if (start < s.length) out.write(s.substring(start));
+  out.write('"');
+}
 
 /// 同步记录的"业务时间"——冲突裁决 [SyncDocument.visible] 所用的 wall。
 ///
@@ -17,13 +116,23 @@ int? syncBusinessWall(Map<String, dynamic>? value) {
   return raw is num ? raw.toInt() : null;
 }
 
-Object? _sorted(Object? value) {
-  if (value is Map) {
-    final keys = value.keys.map((e) => e.toString()).toList()..sort();
-    return {for (final key in keys) key: _sorted(value[key])};
+/// 从槽位原文切出 body 规范 JSON 与外层 sha256。
+/// 返回 null 时由 [SyncSlot.decode] 回退到通用解析路径。
+({String bodyJson, String digest})? _splitSlotOuter(String text) {
+  const prefix = '{"body":';
+  const suffix = ',"sha256":"';
+  if (!text.startsWith(prefix) || !text.endsWith('"}')) return null;
+  final tail = text.lastIndexOf(suffix);
+  if (tail < prefix.length) return null;
+  final digest = text.substring(tail + suffix.length, text.length - 2);
+  if (digest.length != 64) return null;
+  for (final code in digest.codeUnits) {
+    final ok = (code >= 48 && code <= 57) ||
+        (code >= 97 && code <= 102) ||
+        (code >= 65 && code <= 70);
+    if (!ok) return null;
   }
-  if (value is List) return value.map(_sorted).toList();
-  return value;
+  return (bodyJson: text.substring(prefix.length, tail), digest: digest);
 }
 
 const syncMaxBytes = 32 * 1024 * 1024;
@@ -81,7 +190,7 @@ class SyncVersion {
 }
 
 Map<String, int> _vector(Object? raw) {
-  if (raw is! Map || raw.length > 64) {
+  if (raw is! Map || raw.length > 512) {
     throw const FormatException('同步设备版本无效或设备过多');
   }
   final result = <String, int>{};
@@ -130,7 +239,7 @@ class SyncDocument {
     required int wall,
   }) {
     if (!syncActorPattern.hasMatch(actor)) throw ArgumentError('actor');
-    if ((!vector.containsKey(actor) && vector.length >= 64) ||
+    if ((!vector.containsKey(actor) && vector.length >= 512) ||
         (vector[actor] ?? 0) >= 9007199254740991) {
       throw const FormatException('同步设备数量或版本超过限制');
     }
@@ -150,8 +259,8 @@ class SyncDocument {
     for (final e in other.vector.entries) {
       if (e.value > (nextVector[e.key] ?? 0)) nextVector[e.key] = e.value;
     }
-    if (nextVector.length > 64 ||
-        {...records.keys, ...other.records.keys}.length > 150000) {
+    if (nextVector.length > 512 ||
+        {...records.keys, ...other.records.keys}.length > 400000) {
       throw const FormatException('同步设备或记录数量超过限制');
     }
     for (final e in other.records.entries) {
@@ -172,14 +281,22 @@ class SyncDocument {
         }
         all[v.dot] = v;
       }
+      // v 被观察到 <=> 存在 candidate 满足 candidate.seen[v.actor] >= v.counter，
+      // 等价于所有 candidate 的 seen 最大值 >= v.counter。用 O(N·seen) 替代 O(N²)，
+      // 多端并发记录较多时明显更快。
+      final maxSeen = <String, int>{};
+      for (final v in all.values) {
+        for (final entry in v.seen.entries) {
+          final prev = maxSeen[entry.key] ?? 0;
+          if (entry.value > prev) maxSeen[entry.key] = entry.value;
+        }
+      }
       final frontier =
           all.values
-              .where(
-                (v) => !all.values.any((candidate) => candidate.observes(v)),
-              )
+              .where((v) => (maxSeen[v.actor] ?? 0) < v.counter)
               .toList()
             ..sort((a, b) => a.dot.compareTo(b.dot));
-      if (frontier.length > 64) {
+      if (frontier.length > 256) {
         throw const FormatException('同步记录并发版本过多');
       }
       nextRecords[e.key] = frontier;
@@ -192,6 +309,19 @@ class SyncDocument {
       ..addAll(nextRecords);
   }
 
+  /// 清理不再被任何记录引用的历史设备计数，避免反复重装累积的旧 actor
+  /// 把 vector 撑爆（>64 会直接导致多端合并失败、槽位被跳过）。
+  void pruneStaleActors(String keepActor) {
+    final used = <String>{keepActor};
+    for (final versions in records.values) {
+      for (final v in versions) {
+        used.add(v.actor);
+        used.addAll(v.seen.keys);
+      }
+    }
+    vector.removeWhere((key, _) => !used.contains(key));
+  }
+
   Map<String, dynamic> toJson() => {
     'vector': vector,
     'records': {
@@ -199,7 +329,15 @@ class SyncDocument {
         e.key: e.value.map((v) => v.toJson()).toList(),
     },
   };
-  SyncDocument copy() => SyncDocument.fromJson(toJson());
+  /// 浅拷贝：SyncVersion 与 seen 向量在合并中只读，直接复用列表即可，
+  /// 避免低配机上每次同步都把整份 CRDT 文档 JSON 序列化再解析一遍。
+  SyncDocument copy() => SyncDocument(
+        vector: Map<String, int>.from(vector),
+        records: {
+          for (final e in records.entries)
+            e.key: List<SyncVersion>.of(e.value),
+        },
+      );
   factory SyncDocument.fromJson(Map<String, dynamic> raw) {
     final vector = _vector(raw['vector']);
     final records = raw['records'];
@@ -225,8 +363,15 @@ class SyncDocument {
         }
       }
       final dots = values.map((v) => v.dot).toSet();
+      final maxSeen = <String, int>{};
+      for (final v in values) {
+        for (final entry in v.seen.entries) {
+          final prev = maxSeen[entry.key] ?? 0;
+          if (entry.value > prev) maxSeen[entry.key] = entry.value;
+        }
+      }
       if (dots.length != values.length ||
-          values.any((v) => values.any((candidate) => candidate.observes(v)))) {
+          values.any((v) => (maxSeen[v.actor] ?? 0) >= v.counter)) {
         throw const FormatException('同步记录因果前沿无效');
       }
       result[e.key as String] = values;
@@ -241,17 +386,17 @@ class SyncSlot {
   final int sequence;
   final SyncDocument document;
   String get filename => '$device.${sequence.isEven ? 'a' : 'b'}.json';
-  Uint8List encode() {
-    final body = {
-      'format': 'pearead.multi-device-sync',
-      'version': 1,
-      'device': device,
-      'sequence': sequence,
-      'document': document.toJson(),
-    };
-    // body 的规范 JSON 只序列化一次；外层固定为 {"body":...,"sha256":...}，
-    // 与 syncJson 的键排序结果逐字节一致，省掉一次整份文档排序开销。
-    final bodyJson = syncJson(body);
+  /// 生成与 `syncJson(body)` 逐字节一致的规范 body JSON。
+  /// 传入已算好的 [documentJson] 可与指纹计算复用同一次全文档序列化。
+  String canonicalBodyJson([String? documentJson]) {
+    final docJson = documentJson ?? syncDocumentJson(document);
+    return '{"device":${syncJson(device)},"document":$docJson,'
+        '"format":"pearead.multi-device-sync","sequence":$sequence,"version":1}';
+  }
+
+  Uint8List encode({String? documentJson}) {
+    // 外层固定为 {"body":...,"sha256":...}，与 syncJson 的键排序结果逐字节一致。
+    final bodyJson = canonicalBodyJson(documentJson);
     final digest = sha256.convert(utf8.encode(bodyJson)).toString();
     final raw = utf8.encode('{"body":$bodyJson,"sha256":"$digest"}');
     if (raw.length > syncMaxBytes) {
@@ -273,11 +418,29 @@ class SyncSlot {
     if (plain.length > syncMaxBytes) {
       throw const FormatException('同步文件过大');
     }
-    final outer = jsonDecode(utf8.decode(plain)) as Map;
-    final body = Map<String, dynamic>.from(outer['body'] as Map);
-    if (sha256.convert(utf8.encode(syncJson(body))).toString() !=
-        outer['sha256']) {
-      throw const FormatException('同步文件校验失败，可能尚未写完');
+    final text = utf8.decode(plain);
+    // 槽位外层固定为 {"body":<规范 body>,"sha256":"<64位十六进制>"}。
+    // 直接切出 body 原文做 sha256 校验，避免为了重算哈希把整份 CRDT
+    // 文档再排序序列化一遍（低配机 decode 阶段的主要耗时点）。
+    final split = _splitSlotOuter(text);
+    final Map<String, dynamic> body;
+    if (split != null) {
+      final digest = sha256.convert(utf8.encode(split.bodyJson)).toString();
+      if (digest != split.digest) {
+        throw const FormatException('同步文件校验失败，可能尚未写完');
+      }
+      final parsed = jsonDecode(split.bodyJson);
+      if (parsed is! Map) throw const FormatException('同步文件格式不兼容');
+      body = Map<String, dynamic>.from(parsed);
+    } else {
+      // 兼容任何非固定外层排布的旧槽位。
+      final outer = jsonDecode(text) as Map;
+      final candidate = Map<String, dynamic>.from(outer['body'] as Map);
+      if (sha256.convert(utf8.encode(syncJson(candidate))).toString() !=
+          outer['sha256']) {
+        throw const FormatException('同步文件校验失败，可能尚未写完');
+      }
+      body = candidate;
     }
     final device = body['device'], sequence = body['sequence'];
     if (body['format'] != 'pearead.multi-device-sync' ||

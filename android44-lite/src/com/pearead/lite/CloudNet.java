@@ -51,7 +51,7 @@ final class CloudNet {
         return h;
     }
 
-    private static SSLSocketFactory trustedFactory() throws Exception {
+    static SSLSocketFactory trustedFactory() throws Exception {
         TrustManagerFactory factory =
                 TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         factory.init((KeyStore) null);

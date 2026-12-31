@@ -59,7 +59,18 @@ final class Paginator {
                            boolean justify) {
         Result out = new Result();
         if (text == null) text = "";
-        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+        // 单次遍历归一化换行，避免两次全量 replace 在低配机上成倍占用堆内存。
+        StringBuilder norm = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\r') {
+                norm.append('\n');
+                if (i + 1 < text.length() && text.charAt(i + 1) == '\n') i++;
+            } else {
+                norm.append(c);
+            }
+        }
+        String normalized = norm.toString();
         out.textLength = normalized.length();
         if (contentWidth <= 0 || contentHeight <= 0) return out;
 
@@ -69,7 +80,7 @@ final class Paginator {
         int indentPx = indent ? (int) (textSize * 2) : 0;
         float spaceW = paint.measureText(" ");
 
-        List<Line> lines = breakIntoLines(text, paint, contentWidth, indentPx,
+        List<Line> lines = breakIntoLines(normalized, paint, contentWidth, indentPx,
                 justify, spaceW);
 
         List<Line> page = new ArrayList<Line>();
@@ -97,8 +108,7 @@ final class Paginator {
     private static List<Line> breakIntoLines(String text, Paint paint, int width,
                                              int indentPx, boolean justify, float spaceW) {
         List<Line> lines = new ArrayList<Line>();
-        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-        String[] paragraphs = normalized.split("\n", -1);
+        String[] paragraphs = text.split("\n", -1);
         int paraStart = 0; // 当前段在归一化正文中的起始偏移
         for (int p = 0; p < paragraphs.length; p++) {
             String para = paragraphs[p];

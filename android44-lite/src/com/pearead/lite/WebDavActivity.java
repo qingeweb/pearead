@@ -84,6 +84,11 @@ public class WebDavActivity extends Activity {
                 if (collect()) doSync();
             }
         });
+        actionButton(root, "局域网同步", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(WebDavActivity.this, LanSyncActivity.class));
+            }
+        });
         InkUI.apply(root);
         rebuildForm();
     }

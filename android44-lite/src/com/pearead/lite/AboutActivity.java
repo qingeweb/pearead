@@ -1,13 +1,17 @@
 package com.pearead.lite;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /** 关于页：软件图标 + 名称 + 版本号 + 简介（墨水屏黑白样式，对齐主程序）。 */
 public class AboutActivity extends Activity {
@@ -70,6 +74,24 @@ public class AboutActivity extends Activity {
         intro.setLineSpacing(0, 1.3f);
         intro.setPadding(dp(8), dp(28), dp(8), 0);
         root.addView(intro);
+
+        TextView source = new TextView(this);
+        source.setText("源代码  github.com/zhangqingi/pearead");
+        InkUI.setSp(source, 14);
+        source.setTextColor(Theme.TEXT[0]);
+        source.setGravity(Gravity.CENTER);
+        source.setPadding(dp(8), dp(24), dp(8), dp(8));
+        source.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/zhangqingi/pearead")));
+                } catch (Exception ignored) {
+                    Toast.makeText(AboutActivity.this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        root.addView(source);
 
         setContentView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

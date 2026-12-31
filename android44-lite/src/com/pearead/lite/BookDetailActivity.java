@@ -676,6 +676,8 @@ public class BookDetailActivity extends Activity {
                 addShelf ? "加入书架" : "打开阅读", "读取目录…", true, false);
         new AsyncTask<Void, Void, String>() {
             private String id;
+            private OnlineLibrary.OnlineBook cachedBook;
+            private List<NetSource.Chapter> cachedChapters;
             @Override protected String doInBackground(Void... params) {
                 try {
                     OnlineLibrary.OnlineBook b = existing;
@@ -724,12 +726,8 @@ public class BookDetailActivity extends Activity {
                         onlineLib.saveChapters(id, chapters);
                     }
                     onlineLib.setChapterTotal(id, chapters.size());
-                    if (action == 1) {
-                        // 「下载」= 真缓存前 30 章到本地，供离线阅读；不再导出 TXT。
-                        // cacheRange 内部会逐章写入缓存目录（OnlineLibrary 磁盘缓存）。
-                        int n = Math.min(30, chapters.size());
-                        onlineLib.cacheRange(b, chapters, 0, n, null);
-                    }
+                    cachedBook = b;
+                    cachedChapters = chapters;
                     return null;
                 } catch (Exception e) {
                     return e.getMessage();
@@ -747,9 +745,19 @@ public class BookDetailActivity extends Activity {
                     i.putExtra("title", title);
                     if (jumpChapter >= 0) i.putExtra("chapter", jumpChapter);
                     startActivity(i);
+                } else if (action == 1) {
+                    // 「下载」= 缓存前 30 章，走统一后台缓存（进度/取消/后台/完成提示）
+                    int n = Math.min(30, cachedChapters.size());
+                    if (CacheManager.start(BookDetailActivity.this, title, onlineLib,
+                            cachedBook, cachedChapters, 0, n, new Runnable() {
+                                @Override public void run() {
+                                    if (!isFinishing()) finish();
+                                }
+                            })) {
+                        CacheManager.showProgressDialog(BookDetailActivity.this);
+                    }
                 } else {
-                    Toast.makeText(BookDetailActivity.this,
-                            action == 1 ? "已缓存前 30 章，可离线阅读" : "已加入书架", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(BookDetailActivity.this, "已加入书架", Toast.LENGTH_SHORT).show();
                     finish();
                 }
             }

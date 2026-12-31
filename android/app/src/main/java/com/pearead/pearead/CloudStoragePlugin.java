@@ -101,6 +101,11 @@ public final class CloudStoragePlugin implements FlutterPlugin, MethodChannel.Me
                                             value = names;
                                             break;
                                         }
+                                    case "meta":
+                                        // 一次目录列举同时返回名称/大小/时间/哈希，
+                                        // 供同步层挑选最近活跃槽位并跳过未变化槽位。
+                                        value = drive.entries().toString();
+                                        break;
                                     case "credentials":
                                         // 服务端可能在任何一次调用里轮换 token；Dart 侧
                                         // 调完操作就把这份凭据写回安全存储。

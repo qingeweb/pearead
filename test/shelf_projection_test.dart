@@ -6,7 +6,7 @@ import 'package:pearead/services/shelf_projection.dart';
 
 void main() {
   group('ShelfProjection.compare', () {
-    test('recentRead is readTime desc, then addedAt desc, then key asc', () {
+    test('recentRead is max(readTime, addedAt) desc, then addedAt, then key asc', () {
       final older = _row('book:b', readTime: 100, addedAt: 10);
       final newer = _row('book:a', readTime: 200, addedAt: 5);
       final unread = _row('book:c', readTime: null, addedAt: 99);
@@ -19,6 +19,24 @@ void main() {
         'book:b',
         'book:c',
         'book:d',
+      ]);
+    });
+
+    test('newly imported local book and newly opened book both jump to front', () {
+      final readLongAgo = _row('book:online', readTime: 1000, addedAt: 100);
+      final importedLocal = _row(
+        'book:local_epub',
+        readTime: null,
+        addedAt: 2000,
+      );
+      final openedLocal = _row('book:local_txt', readTime: 3000, addedAt: 500);
+
+      final sorted = [readLongAgo, importedLocal, openedLocal]
+        ..sort((a, b) => ShelfProjection.compare(ShelfSort.recentRead, a, b));
+      expect(sorted.map((row) => row.contentKey), [
+        'book:local_txt',
+        'book:local_epub',
+        'book:online',
       ]);
     });
 

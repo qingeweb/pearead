@@ -9,39 +9,48 @@ void main() {
   final latest = _actor(1);
   final second = _actor(2);
   final old = _actor(3);
+  final older = _actor(4);
   String slot(String actor, String ab) => '$actor.$ab.json';
 
-  test('保留本机 + 最近 2 台，只清理超过 7 天未更新的更旧设备', () {
+  test('保留本机 + 最近 1 台，立即清理其余历史设备槽', () {
     final updated = <String, DateTime>{
       slot(self, 'a'): now,
       slot(latest, 'a'): now.subtract(const Duration(days: 1)),
       slot(second, 'a'): now.subtract(const Duration(days: 3)),
       slot(old, 'a'): now.subtract(const Duration(days: 10)),
       slot(old, 'b'): now.subtract(const Duration(days: 10)),
+      slot(older, 'a'): now.subtract(const Duration(days: 20)),
     };
     final victims = staleSlotsToDelete(updated, self, now: now);
-    expect(victims, [slot(old, 'a'), slot(old, 'b')]);
+    expect(
+      victims,
+      [slot(second, 'a'), slot(old, 'a'), slot(old, 'b'), slot(older, 'a')],
+    );
     expect(victims, isNot(contains(slot(latest, 'a'))));
-    expect(victims, isNot(contains(slot(second, 'a'))));
     expect(victims, isNot(contains(slot(self, 'a'))));
   });
 
-  test('最近两台设备即使超过 7 天未更新也不会被删', () {
+  test('最近一台设备即使很久未更新也不会被删', () {
     final updated = <String, DateTime>{
       slot(self, 'a'): now,
       slot(latest, 'a'): now.subtract(const Duration(days: 30)),
       slot(second, 'a'): now.subtract(const Duration(days: 60)),
     };
-    expect(staleSlotsToDelete(updated, self, now: now), isEmpty);
+    expect(
+      staleSlotsToDelete(updated, self, now: now),
+      [slot(second, 'a')],
+    );
   });
 
-  test('第三台未超过 7 天时也不删', () {
+  test('单次最多清理 16 台历史设备，避免一次删除过多请求', () {
     final updated = <String, DateTime>{
       slot(self, 'a'): now,
-      slot(latest, 'a'): now.subtract(const Duration(days: 1)),
-      slot(second, 'a'): now.subtract(const Duration(days: 2)),
-      slot(old, 'a'): now.subtract(const Duration(days: 7)),
+      for (var i = 1; i <= 20; i++)
+        slot(_actor(i), 'a'): now.subtract(Duration(hours: i)),
     };
-    expect(staleSlotsToDelete(updated, self, now: now), isEmpty);
+    final victims = staleSlotsToDelete(updated, self, now: now);
+    expect(victims.length, 16); // 最多 16 台历史设备
+    expect(victims, isNot(contains(slot(_actor(1), 'a'))));
+    expect(victims, contains(slot(_actor(2), 'a')));
   });
 }

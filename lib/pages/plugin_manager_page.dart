@@ -1,7 +1,9 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/core_library_manager.dart';
 import '../services/plugin_manager.dart';
+import '../services/upstream_asset_updater.dart';
 import 'plugin_discover_page.dart';
 import 'plugin_novel_pages.dart';
 
@@ -14,6 +16,7 @@ class PluginManagerPage extends StatefulWidget {
 
 class _PluginManagerPageState extends State<PluginManagerPage> {
   final _manager = PluginManager.instance;
+  final _updater = UpstreamAssetUpdater();
   String? _statusMessage;
 
   @override
@@ -38,6 +41,157 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     final file = await openFile(acceptedTypeGroups: [group]);
     if (file == null || !mounted) return;
     await _inspectAndConfirmInstall(file.path);
+  }
+
+  Future<void> _checkUpstreamUpdates() async {
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            SizedBox(width: 14),
+            Text('正在通过镜像检查上游核心与插件更新…'),
+          ],
+        ),
+      ),
+    );
+    UpstreamUpdateCheck result;
+    try {
+      result = await _updater.check();
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('检查上游更新失败：$e')));
+      return;
+    }
+    if (!mounted) return;
+    Navigator.pop(context);
+    setState(() {
+      _statusMessage = result.isEmpty
+          ? '内置核心与官方插件均为最新（通道：${result.mirrorLabel}）'
+          : '发现 ${result.candidates.length} 项上游更新（通道：${result.mirrorLabel}）';
+    });
+    if (result.isEmpty) {
+      if (result.note.isNotEmpty) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(result.note)));
+      }
+      return;
+    }
+    final chosen = await showDialog<UpstreamAssetCandidate>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('上游更新可用'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('镜像通道：${result.mirrorLabel}'),
+              if (result.note.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  result.note,
+                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+              ],
+              const SizedBox(height: 10),
+              for (final item in result.candidates)
+                ListTile(
+                  dense: true,
+                  title: Text(item.summary),
+                  subtitle: Text(
+                    item.kind == UpstreamAssetKind.core
+                        ? '核心库 · 下载后需重启生效 · SHA-256 校验'
+                        : '官方插件 · 保留启用状态与私有数据 · SHA-256 校验',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  trailing: const Icon(Icons.download),
+                  onTap: () => Navigator.pop(ctx, item),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('稍后'),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    await _installUpstreamCandidate(chosen);
+  }
+
+  Future<void> _installUpstreamCandidate(
+    UpstreamAssetCandidate candidate,
+  ) async {
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        content: Row(
+          children: [
+            const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 14),
+            Expanded(child: Text('正在下载并安装 ${candidate.name}…')),
+          ],
+        ),
+      ),
+    );
+    try {
+      final installed = await _updater.install(candidate);
+      if (!mounted) return;
+      Navigator.pop(context);
+      setState(() {
+        _statusMessage = '已更新 ${candidate.name} v${candidate.version}'
+            '（通道：${installed.mirrorLabel}）';
+      });
+      if (installed.requiresRestart) {
+        final restart = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('核心库已更新'),
+            content: const Text('新核心库需要重启应用后生效，是否立即重启？'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('稍后手动重启'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('立即重启'),
+              ),
+            ],
+          ),
+        );
+        if (restart == true) {
+          await CoreLibraryManager.instance.restartNow();
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('更新失败：$e')));
+    }
   }
 
   Future<void> _restoreDefaultPlugins() async {
@@ -286,6 +440,11 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
       appBar: AppBar(
         title: const Text('书源插件'),
         actions: [
+          TextButton.icon(
+            onPressed: _checkUpstreamUpdates,
+            icon: const Icon(Icons.system_update_alt),
+            label: const Text('检查更新'),
+          ),
           TextButton.icon(
             onPressed: _restoreDefaultPlugins,
             icon: const Icon(Icons.restore),

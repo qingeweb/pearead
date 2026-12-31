@@ -8,9 +8,10 @@ import 'package:pearead/services/sync/sync_document.dart';
 import 'package:pearead/services/sync/sync_transport.dart';
 
 class _MemoryTransport implements SyncTransport {
-  _MemoryTransport(this.slots, this.hashes);
+  _MemoryTransport(this.slots, this.hashes, {this.times = const {}});
   final Map<String, Uint8List> slots;
   final Map<String, String> hashes;
+  final Map<String, DateTime> times;
   final List<String> reads = [];
   final List<String> phases = [];
   int corruptReads = 0;
@@ -38,7 +39,7 @@ class _MemoryTransport implements SyncTransport {
   @override
   Future<Map<String, String>> fingerprints() async => hashes;
   @override
-  Future<Map<String, DateTime>> updatedAt() async => const {};
+  Future<Map<String, DateTime>> updatedAt() async => times;
   @override
   Future<bool> confirmedWrite(String name, Uint8List bytes) async => false;
   @override
@@ -181,5 +182,33 @@ void main() {
     expect(transport.reads, [s1.filename, s2.filename]);
     expect(transport.phases, isNot(contains('decodeRetry')));
     expect(exchange.obsoleteSlots, {s2.filename});
+  });
+
+  test('readAll only downloads the newest few actors when many legacy slots exist',
+      () async {
+    final actors = List.generate(12, (i) => '${'0' * 31}${i.toRadixString(16)}');
+    final slots = <String, Uint8List>{};
+    final hashes = <String, String>{};
+    final times = <String, DateTime>{};
+    final base = DateTime.utc(2026, 12, 30);
+    for (var i = 0; i < actors.length; i++) {
+      final actor = actors[i];
+      // 每台设备两个槽，越靠后越旧；前 2 台为最近活跃设备。
+      for (final ab in ['a', 'b']) {
+        final s = SyncSlot(actor, i + 1, SyncDocument());
+        slots[s.filename] = s.encode();
+        hashes[s.filename] = 'h:$actor:$ab';
+        times[s.filename] =
+            base.subtract(Duration(hours: i * 2) - Duration(minutes: ab == 'a' ? 1 : 0));
+      }
+    }
+    final transport = _MemoryTransport(slots, hashes, times: times);
+    final exchange = SyncExchange(transport, selfActor: actors[0]);
+    final decoded = await exchange.readAll(prepare: false);
+    expect(decoded.length, lessThanOrEqualTo(2));
+    expect(transport.reads.length, lessThanOrEqualTo(2));
+    expect(transport.reads.every((n) => n.startsWith(actors[0]) ||
+        n.startsWith(actors[1])), isTrue);
+    expect(exchange.lastSlotTimes.length, slots.length);
   });
 }

@@ -576,6 +576,9 @@ public class NetSearchActivity extends Activity {
         final android.app.Dialog pd = InkProgress.show(this, "加入书架", "读取目录（JS 书源）…", true, false);
         new AsyncTask<Void, Void, String>() {
             private String onlineId;
+            private OnlineLibrary.OnlineBook cachedBook;
+            private List<NetSource.Chapter> cachedChapters;
+            private String cachedName;
             @Override protected String doInBackground(Void... params) {
                 try {
                     LegadoSource src = legadoStore.find(hit.sourceKey);
@@ -598,14 +601,9 @@ public class NetSearchActivity extends Activity {
                         onlineLib.saveChapters(onlineId, chapters);
                     }
                     onlineLib.setChapterTotal(onlineId, chapters.size());
-                    if (action == 1) {
-                        int n = Math.min(30, chapters.size());
-                        onlineLib.cacheRange(book, chapters, 0, n, null);
-                        File dir = new File("/sdcard/Books");
-                        if (!dir.exists()) dir.mkdirs();
-                        onlineLib.exportTxt(onlineId, chapters, 0, n,
-                                new File(dir, safe(b.name) + ".txt"));
-                    }
+                    cachedBook = book;
+                    cachedChapters = chapters;
+                    cachedName = b.name;
                     return null;
                 } catch (Exception e) {
                     return e.getMessage();
@@ -622,10 +620,37 @@ public class NetSearchActivity extends Activity {
                     i.putExtra("onlineId", onlineId);
                     i.putExtra("title", hit.title);
                     startActivity(i);
+                } else if (action == 1) {
+                    final int n = Math.min(30, cachedChapters.size());
+                    final List<NetSource.Chapter> cs = cachedChapters;
+                    final String name = cachedName;
+                    final String oid = onlineId;
+                    if (CacheManager.start(NetSearchActivity.this, hit.title, onlineLib,
+                            cachedBook, cs, 0, n, new Runnable() {
+                                @Override public void run() {
+                                    new Thread(new Runnable() {
+                                        @Override public void run() {
+                                            try {
+                                                File dir = new File("/sdcard/Books");
+                                                if (!dir.exists()) dir.mkdirs();
+                                                onlineLib.exportTxt(oid, cs, 0, n,
+                                                        new File(dir, safe(name) + ".txt"));
+                                                runOnUiThread(new Runnable() {
+                                                    @Override public void run() {
+                                                        Toast.makeText(NetSearchActivity.this,
+                                                                "已缓存并导出 TXT 到 /sdcard/Books",
+                                                                Toast.LENGTH_LONG).show();
+                                                    }
+                                                });
+                                            } catch (Throwable ignored) {}
+                                        }
+                                    }, "pearead-export").start();
+                                }
+                            })) {
+                        CacheManager.showProgressDialog(NetSearchActivity.this);
+                    }
                 } else {
-                    Toast.makeText(NetSearchActivity.this,
-                            action == 1 ? "已缓存并导出 TXT 到 /sdcard/Books" : "已加入书架",
-                            Toast.LENGTH_LONG).show();
+                    Toast.makeText(NetSearchActivity.this, "已加入书架", Toast.LENGTH_SHORT).show();
                 }
             }
         }.execute();
@@ -635,6 +660,9 @@ public class NetSearchActivity extends Activity {
         final android.app.Dialog pd = InkProgress.show(this, "加入书架", "读取书籍信息与完整目录…", true, false);
         new AsyncTask<Void, Void, String>() {
             private String onlineId;
+            private OnlineLibrary.OnlineBook cachedBook;
+            private List<NetSource.Chapter> cachedChapters;
+            private String cachedName;
             @Override protected String doInBackground(Void... params) {
                 try {
                     String bookId = NetSource.bookIdFromUrl(hit.url);
@@ -652,14 +680,9 @@ public class NetSearchActivity extends Activity {
                         onlineLib.saveChapters(onlineId, chapters);
                     }
                     onlineLib.setChapterTotal(onlineId, chapters.size());
-                    if (action == 1) {
-                        int n = Math.min(30, chapters.size());
-                        onlineLib.cacheRange(book, chapters, 0, n, null);
-                        File dir = new File("/sdcard/Books");
-                        if (!dir.exists()) dir.mkdirs();
-                        File out = new File(dir, safe(info.title) + ".txt");
-                        onlineLib.exportTxt(onlineId, chapters, 0, n, out);
-                    }
+                    cachedBook = book;
+                    cachedChapters = chapters;
+                    cachedName = info.title;
                     return null;
                 } catch (Exception e) {
                     return e.getMessage();
@@ -676,10 +699,37 @@ public class NetSearchActivity extends Activity {
                     i.putExtra("onlineId", onlineId);
                     i.putExtra("title", hit.title);
                     startActivity(i);
+                } else if (action == 1) {
+                    final int n = Math.min(30, cachedChapters.size());
+                    final List<NetSource.Chapter> cs = cachedChapters;
+                    final String name = cachedName;
+                    final String oid = onlineId;
+                    if (CacheManager.start(NetSearchActivity.this, hit.title, onlineLib,
+                            cachedBook, cs, 0, n, new Runnable() {
+                                @Override public void run() {
+                                    new Thread(new Runnable() {
+                                        @Override public void run() {
+                                            try {
+                                                File dir = new File("/sdcard/Books");
+                                                if (!dir.exists()) dir.mkdirs();
+                                                onlineLib.exportTxt(oid, cs, 0, n,
+                                                        new File(dir, safe(name) + ".txt"));
+                                                runOnUiThread(new Runnable() {
+                                                    @Override public void run() {
+                                                        Toast.makeText(NetSearchActivity.this,
+                                                                "已缓存并导出 TXT 到 /sdcard/Books",
+                                                                Toast.LENGTH_LONG).show();
+                                                    }
+                                                });
+                                            } catch (Throwable ignored) {}
+                                        }
+                                    }, "pearead-export").start();
+                                }
+                            })) {
+                        CacheManager.showProgressDialog(NetSearchActivity.this);
+                    }
                 } else {
-                    Toast.makeText(NetSearchActivity.this,
-                            action == 1 ? "已缓存并导出 TXT 到 /sdcard/Books" : "已加入书架",
-                            Toast.LENGTH_LONG).show();
+                    Toast.makeText(NetSearchActivity.this, "已加入书架", Toast.LENGTH_SHORT).show();
                 }
             }
         }.execute();

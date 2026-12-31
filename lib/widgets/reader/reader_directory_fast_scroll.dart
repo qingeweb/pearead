@@ -121,7 +121,8 @@ class _ReaderDirectoryFastScrollState extends State<ReaderDirectoryFastScroll>
       return;
     }
     if (_instantFade) {
-      _opacity.value = 1;
+      // 墨水屏无渐隐动画：已经显示时避免每帧重复通知监听者重建目录覆盖层。
+      if (_opacity.value != 1) _opacity.value = 1;
     } else if (_opacity.status != AnimationStatus.forward &&
         _opacity.status != AnimationStatus.completed) {
       _opacity.forward();
@@ -142,7 +143,8 @@ class _ReaderDirectoryFastScrollState extends State<ReaderDirectoryFastScroll>
     // Those notifications must not cancel a live drag or rebuild the wrapper.
     if (_dimensions == dimensions) return false;
     _dimensions = dimensions;
-    _dragging = false;
+    // 拖拽中尺寸通知只更新缓存，不触发 setState 重建整棵目录树。
+    if (_dragging) return false;
     _cancelDragFrame();
     _onScroll();
     setState(() {});
@@ -250,13 +252,15 @@ class _ReaderDirectoryFastScrollState extends State<ReaderDirectoryFastScroll>
               child: widget.child,
             ),
           ),
-          AnimatedBuilder(
-            animation: Listenable.merge([widget.controller, _opacity]),
-            builder: (context, child) => _overlay(constraints, child!),
-            child: Center(
-              child: CustomPaint(
-                size: const Size(16, 40),
-                painter: _DirectoryHandlePainter(_handleColor),
+          RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: Listenable.merge([widget.controller, _opacity]),
+              builder: (context, child) => _overlay(constraints, child!),
+              child: Center(
+                child: CustomPaint(
+                  size: const Size(16, 40),
+                  painter: _DirectoryHandlePainter(_handleColor),
+                ),
               ),
             ),
           ),
@@ -275,7 +279,7 @@ class _ReaderDirectoryFastScrollState extends State<ReaderDirectoryFastScroll>
   };
 
   Widget _overlay(BoxConstraints constraints, Widget handle) {
-    if (!_canScroll || constraints.maxHeight <= _handleHeight) {
+    if (!_canScroll || constraints.maxHeight <= _handleHeight || _opacity.isDismissed) {
       return const SizedBox.shrink();
     }
     final position = widget.controller.position;

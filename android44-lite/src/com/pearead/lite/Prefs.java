@@ -26,8 +26,10 @@ final class Prefs {
     private static final String K_MARGIN_V = "margin_v";
     private static final String K_INDENT = "first_line_indent";
     private static final String K_JUSTIFY = "justify_text";
+    private static final String K_BOLD = "bold_text";
     private static final String K_HEADER = "show_header";
     private static final String K_FOOTER = "show_footer";
+    private static final String K_READER_STATUS = "reader_status_bar"; // 底部状态栏（时间/电量/全书百分比）
     private static final String K_VOLUME = "volume_key_turn";
     private static final String K_KEEP_ON = "keep_screen_on";
     private static final String K_CONTINUOUS = "continuous_reading";
@@ -137,11 +139,19 @@ final class Prefs {
     boolean justifyText() { return sp.getBoolean(K_JUSTIFY, true); }
     void setJustifyText(boolean v) { sp.edit().putBoolean(K_JUSTIFY, v).commit(); }
 
+    /** 正文字体加粗（默认关闭；墨水屏纯黑白，加粗仅加强笔画）。 */
+    boolean boldText() { return sp.getBoolean(K_BOLD, false); }
+    void setBoldText(boolean v) { sp.edit().putBoolean(K_BOLD, v).commit(); }
+
     boolean showHeader() { return sp.getBoolean(K_HEADER, true); }
     void setShowHeader(boolean v) { sp.edit().putBoolean(K_HEADER, v).commit(); }
 
     boolean showFooter() { return sp.getBoolean(K_FOOTER, true); }
     void setShowFooter(boolean v) { sp.edit().putBoolean(K_FOOTER, v).commit(); }
+
+    /** 阅读页底部状态栏：时间、电量/点亮图标、章节与全书百分比；默认开启。 */
+    boolean showReaderStatus() { return sp.getBoolean(K_READER_STATUS, true); }
+    void setShowReaderStatus(boolean v) { sp.edit().putBoolean(K_READER_STATUS, v).commit(); }
 
     boolean volumeKeyTurn() { return sp.getBoolean(K_VOLUME, true); }
     void setVolumeKeyTurn(boolean v) { sp.edit().putBoolean(K_VOLUME, v).commit(); }
@@ -189,6 +199,11 @@ final class Prefs {
     long textOffset(String path) { return sp.getLong(K_TEXTOFFSET_PREFIX + key(path), -1); }
     void setTextOffset(String path, long offset) {
         sp.edit().putLong(K_TEXTOFFSET_PREFIX + key(path), offset).commit();
+    }
+
+    int epubChapter(String path) { return sp.getInt("lec_" + key(path), 0); }
+    void setEpubChapter(String path, int index) {
+        sp.edit().putInt("lec_" + key(path), index).commit();
     }
 
     // ---- 阅读统计：与主程序同构的「书 × 天」模型 ----

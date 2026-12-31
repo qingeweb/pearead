@@ -1,15 +1,16 @@
 import 'sync_document.dart';
-import 'sync_transport.dart';
 
-/// 清理策略：保留本机与最近活跃的 [keepRecent] 台设备，
-/// 其余设备必须在 [minAge] 内没有任何更新才清理，单次最多清理 [maxActorsPerRun] 台。
-/// 云端只有 3 台或更少时不会删任何槽位。
+/// 清理策略：保留本机与最近活跃的 [keepRecent] 台设备（共 2 台、最多 4 个槽），
+/// 其余历史设备槽立即清理，单次最多清理 [maxActorsPerRun] 台设备。
+///
+/// 每台设备写出的槽都是本机已合并的完整 CRDT 文档，因此清理长期不活跃设备的
+/// 旧槽不会丢数据：该设备下次上线时仍会用本地完整文档重新发布自己的变更。
+/// 云端只有 2 台或更少时不会删任何槽位。
 List<String> staleSlotsToDelete(
   Map<String, DateTime> updated,
   String selfActor, {
-  int keepRecent = 2,
-  Duration minAge = const Duration(days: 7),
-  int maxActorsPerRun = 2,
+  int keepRecent = 1,
+  int maxActorsPerRun = 16,
   DateTime? now,
 }) {
   final byActor = <String, DateTime>{};
@@ -24,26 +25,17 @@ List<String> staleSlotsToDelete(
 
   final sorted = byActor.entries.toList()
     ..sort((a, b) => b.value.compareTo(a.value));
-  final localNow = (now ?? DateTime.now()).toUtc();
-  // 老设备系统时间可能不准：以云端最新槽位时间作参考，偏差超过 1 天则采用云端时间。
-  final reference = (localNow.difference(sorted.first.value).abs() >
-          const Duration(days: 1))
-      ? sorted.first.value
-      : localNow;
-  final cutoff = reference.subtract(minAge);
-
-  final victims = <String>[];
+  final victims = <String>{};
   for (var i = keepRecent;
       i < sorted.length && victims.length < maxActorsPerRun;
       i++) {
-    if (sorted[i].value.isBefore(cutoff)) victims.add(sorted[i].key);
+    victims.add(sorted[i].key);
   }
   if (victims.isEmpty) return const <String>[];
-  final victimSet = victims.toSet();
   final names = updated.keys
       .where((name) =>
           syncSlotPattern.hasMatch(name) &&
-          victimSet.contains(name.substring(0, 32)))
+          victims.contains(name.substring(0, 32)))
       .toList()
     ..sort();
   return names;

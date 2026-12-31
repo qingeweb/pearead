@@ -35,7 +35,10 @@ final class AliCloudDrive extends CloudDrive {
         if (r.status < 200 || r.status >= 300) {
             throw new IOException("阿里云盘 HTTP " + r.status + "，请重新登录");
         }
-        JSONObject result = new JSONObject(r.text());
+        // 阿里云盘删除等接口 2xx 返回空正文；空响应视为成功，避免误报清理失败。
+        String text = r.text() == null ? "" : r.text().trim();
+        if (text.length() == 0) return new JSONObject();
+        JSONObject result = new JSONObject(text);
         if (result.has("code")) throw new IOException("阿里云盘接口拒绝请求，请重新登录");
         return result;
     }
@@ -83,10 +86,11 @@ final class AliCloudDrive extends CloudDrive {
     List<JSONObject> entries(String parent) throws Exception {
         List<JSONObject> out = new ArrayList<JSONObject>();
         String marker = "";
-        for (int page = 0; page < 50; page++) {
+        // 按更新时间倒序：时间最新的槽排在最前，目录里堆积大量历史备份时也能优先命中。
+        for (int page = 0; page < 8; page++) {
             JSONObject r = post("/v2/file/list", obj(
                     "drive_id", drive, "parent_file_id", parent, "limit", 200,
-                    "marker", marker, "order_by", "name", "order_direction", "ASC"));
+                    "marker", marker, "order_by", "updated_at", "order_direction", "DESC"));
             JSONArray items = r.optJSONArray("items");
             if (items != null) {
                 for (int i = 0; i < items.length(); i++) out.add(items.getJSONObject(i));
@@ -180,8 +184,11 @@ final class AliCloudDrive extends CloudDrive {
         requireSlot(name);
         JSONObject file = find(name);
         if (file == null) return;
-        post("/v2/file/delete", obj(
-                "drive_id", drive, "file_id", file.getString("id")));
-        entriesCache = null;
+        try {
+            post("/v2/file/delete", obj(
+                    "drive_id", drive, "file_id", file.getString("id")));
+        } finally {
+            entriesCache = null;
+        }
     }
 }

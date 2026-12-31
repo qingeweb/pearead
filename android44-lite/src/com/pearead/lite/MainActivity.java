@@ -638,6 +638,7 @@ public class MainActivity extends Activity {
 
     private void autoSync() {
         final SyncService autoSync = new SyncService(this);
+        autoSync.setBackgroundSync(true);
         if (!autoSync.configured() || autoSyncInFlight || !networkAvailable()) return;
         autoSyncInFlight = true;
         new Thread(new Runnable() {
@@ -712,7 +713,8 @@ public class MainActivity extends Activity {
             e.updated = f.lastModified();
             e.imported = b;
             e.author = b != null ? b.author : "";
-            e.tag = "本机 TXT";
+            e.tag = f.getName().toLowerCase(java.util.Locale.US).endsWith(".epub")
+                    ? "本机 EPUB" : "本机 TXT";
             e.subtitle = b != null ? progressText(b) : "本机";
             if (b != null && b.progress >= 0 && b.progress <= 1) {
                 e.progress = (int) (b.progress * 100);
@@ -1454,22 +1456,13 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "请先打开一次书籍以加载目录", Toast.LENGTH_SHORT).show();
             return;
         }
-        final android.app.Dialog pd = InkProgress.showDeterminate(
-                this, "缓存章节", 20, false);
-        new AsyncTask<Void, Integer, Integer>() {
-            @Override protected Integer doInBackground(Void... params) {
-                return onlineLib.cacheRange(book, chapters, 0, 20,
-                        new OnlineLibrary.ProgressCallback() {
-                            @Override public void onProgress(int done, int total) { publishProgress(done); }
-                        });
-            }
-            @Override protected void onProgressUpdate(Integer... v) { InkProgress.progress(pd, v[0]); }
-            @Override protected void onPostExecute(Integer done) {
-                pd.dismiss();
-                Toast.makeText(MainActivity.this, "已缓存 " + done + " 章", Toast.LENGTH_SHORT).show();
-                reload();
-            }
-        }.execute();
+        final int n = Math.min(20, chapters.size());
+        if (CacheManager.start(this, book.title, onlineLib, book, chapters, 0, n,
+                new Runnable() {
+                    @Override public void run() { reload(); }
+                })) {
+            CacheManager.showProgressDialog(this);
+        }
     }
 
     /** 宫格卡片。 */

@@ -58,10 +58,11 @@ class ShelfFilterFacts {
 }
 
 abstract final class ShelfProjection {
-  /// Pinned entries always come first (`pinnedAt desc`), then
-  /// `readTime desc (null/0 last) -> addedAt desc -> contentKey asc` for
-  /// [ShelfSort.recentRead]; `recentAdded`/`title` share the same final
-  /// tie-break.
+  /// Pinned entries always come first (`pinnedAt desc`). For the default
+  /// [ShelfSort.recentRead], `max(readTime, addedAt) desc` puts both the most
+  /// recently read book and the most recently imported/added book at the top,
+  /// regardless of format (TXT/EPUB/PDF/...) or local/online source;
+  /// `recentAdded`/`title` share the same final tie-break.
   static int compare(ShelfSort sort, ShelfProjectable a, ShelfProjectable b) {
     final pinA = _pinnedAt(a);
     final pinB = _pinnedAt(b);
@@ -73,7 +74,9 @@ abstract final class ShelfProjection {
       case ShelfSort.recentRead:
         final readA = _readAt(a);
         final readB = _readAt(b);
-        if (readA != readB) return readB.compareTo(readA);
+        final activityA = readA > a.addedAt ? readA : a.addedAt;
+        final activityB = readB > b.addedAt ? readB : b.addedAt;
+        if (activityA != activityB) return activityB.compareTo(activityA);
         return _addedThenKey(a, b);
       case ShelfSort.recentAdded:
         return _addedThenKey(a, b);

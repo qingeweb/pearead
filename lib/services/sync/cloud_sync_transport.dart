@@ -37,6 +37,9 @@ class AndroidCloudSyncTransport implements SyncTransport {
   static const channel = AppMethodChannel('pearead/cloud_storage');
   String? session;
 
+  /// 一次目录列举的元数据缓存，供 fingerprints/updatedAt 复用，避免额外网络往返。
+  List<Map<String, dynamic>>? _metaCache;
+
   /// 最近一次已知的凭据串：避免每次操作都写一遍安全存储。
   String? _savedCredentials;
 
@@ -119,12 +122,58 @@ class AndroidCloudSyncTransport implements SyncTransport {
   Future<void> write(String name, Uint8List bytes) async {
     checkSlotName(name);
     await call('write', {'name': name, 'bytes': bytes});
+    _metaCache = null;
+  }
+
+  Future<List<Map<String, dynamic>>> _meta() async {
+    final cached = _metaCache;
+    if (cached != null) return cached;
+    final raw = await call<String>('meta');
+    final list = <Map<String, dynamic>>[];
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        for (final e in jsonDecode(raw) as List) {
+          if (e is Map) list.add(Map<String, dynamic>.from(e));
+        }
+      } catch (_) {}
+    }
+    _metaCache = list;
+    return list;
   }
 
   @override
-  Future<Map<String, DateTime>> updatedAt() async => const {};
+  Future<Map<String, DateTime>> updatedAt() async {
+    final out = <String, DateTime>{};
+    for (final e in await _meta()) {
+      final name = e['name'];
+      final text = e['updated_at'];
+      if (name is! String || !syncSlotPattern.hasMatch(name)) continue;
+      if (text is! String) continue;
+      final parsed = DateTime.tryParse(text);
+      if (parsed != null) out[name] = parsed.toUtc();
+    }
+    return out;
+  }
+
   @override
-  Future<Map<String, String>> fingerprints() async => const {};
+  Future<Map<String, String>> fingerprints() async {
+    final out = <String, String>{};
+    for (final e in await _meta()) {
+      final name = e['name'];
+      if (name is! String || !syncSlotPattern.hasMatch(name)) continue;
+      final hash = e['content_hash'] ?? e['sha1'];
+      if (hash is String && hash.isNotEmpty) {
+        out[name] = 'h:$hash';
+        continue;
+      }
+      final size = e['size'];
+      final updated = e['updated_at'];
+      if (size != null && updated != null) {
+        out[name] = 's:$size:$updated';
+      }
+    }
+    return out;
+  }
 
   @override
   Future<void> delete(String name) async {
@@ -161,7 +210,20 @@ class CloudHttp {
     String address, {
     Map<String, String> headers = const {},
     Uint8List? bytes,
-  }) => _send(method, address, headers: headers, bytes: bytes, redirects: 0);
+    Duration? openTimeout,
+    Duration? responseTimeout,
+    Duration? streamTimeout,
+  }) =>
+      _send(
+        method,
+        address,
+        headers: headers,
+        bytes: bytes,
+        redirects: 0,
+        openTimeout: openTimeout,
+        responseTimeout: responseTimeout,
+        streamTimeout: streamTimeout,
+      );
 
   Future<({int status, Uint8List bytes})> _send(
     String method,
@@ -169,6 +231,9 @@ class CloudHttp {
     required Map<String, String> headers,
     Uint8List? bytes,
     required int redirects,
+    Duration? openTimeout,
+    Duration? responseTimeout,
+    Duration? streamTimeout,
   }) async {
     final uri = Uri.parse(address);
     if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
@@ -177,7 +242,7 @@ class CloudHttp {
     try {
       final req = await client
           .openUrl(method, uri)
-          .timeout(_openTimeout);
+          .timeout(openTimeout ?? _openTimeout);
       req.followRedirects = false;
       headers.forEach(req.headers.set);
       if (!headers.keys.any((name) => name.toLowerCase() == 'user-agent')) {
@@ -187,9 +252,9 @@ class CloudHttp {
         req.contentLength = bytes.length;
         req.add(bytes);
       }
-      final response = await req.close().timeout(_responseTimeout);
+      final response = await req.close().timeout(responseTimeout ?? _responseTimeout);
       final buffer = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(_streamTimeout)) {
+      await for (final chunk in response.timeout(streamTimeout ?? _streamTimeout)) {
         buffer.add(chunk);
         if (buffer.length > syncMaxBytes) throw const SyncFailure('云盘响应超过大小限制');
       }
@@ -217,6 +282,9 @@ class CloudHttp {
             target.toString(),
             headers: forwarded,
             redirects: redirects + 1,
+            openTimeout: openTimeout,
+            responseTimeout: responseTimeout,
+            streamTimeout: streamTimeout,
           );
         }
       }
@@ -685,18 +753,20 @@ class AliSyncTransport implements SyncTransport {
     // OSS 签名链接偶发中断或过期；每次重试重新取下载链接，避免单槽抖动
     // 导致整轮同步失败。
     Object? lastError;
-    final deadline = DateTime.now().add(const Duration(seconds: 75));
-    for (var attempt = 0; attempt < 3; attempt++) {
+    // 单槽下载预算收紧到 ~35s：OSS 连接中断时快速失败并隔离该槽，
+    // 不让整轮同步在「正在下载云端记录…」停住数分钟；下一轮只补拉失败槽。
+    final deadline = DateTime.now().add(const Duration(seconds: 35));
+    for (var attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) {
         if (DateTime.now().isAfter(deadline)) break;
-        await Future<void>.delayed(
-          Duration(milliseconds: 300 * (1 << (attempt - 1))),
-        );
+        await Future<void>.delayed(const Duration(milliseconds: 400));
       }
       try {
-        return await _downloadSlot(fileId);
+        return await _downloadSlot(fileId).timeout(const Duration(seconds: 20));
       } on CloudTransientFailure catch (e) {
         lastError = e;
+      } on TimeoutException {
+        lastError = CloudTransientFailure('阿里快照下载超时');
       } on SyncFailure catch (e) {
         if (e.message.contains('HTTP 403') ||
             e.message.contains('HTTP 429') ||
@@ -724,6 +794,9 @@ class AliSyncTransport implements SyncTransport {
       'GET',
       url,
       headers: {'Referer': 'https://www.aliyundrive.com/'},
+      openTimeout: const Duration(seconds: 8),
+      responseTimeout: const Duration(seconds: 12),
+      streamTimeout: const Duration(seconds: 12),
     );
     if (r.status != 200) {
       final diagnostic = utf8.decode(

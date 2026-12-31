@@ -2,9 +2,12 @@ package com.pearead.lite;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -126,6 +129,11 @@ public class SettingsActivity extends Activity {
             @Override public void run() { startActivity(new Intent(SettingsActivity.this, NetSearchActivity.class)); }
         });
 
+        section(mainPage, "更新");
+        row(mainPage, "检查更新", "lite 新版 · 上游核心状态 · 镜像加速", NavIcons.CLOUD, new Runnable() {
+            @Override public void run() { showUpdateCheck(); }
+        });
+
         TextView about = new TextView(this);
         about.setText("梨子阅读 · lite版");
         InkUI.setSp(about, 13);
@@ -156,6 +164,60 @@ public class SettingsActivity extends Activity {
                         Toast.makeText(SettingsActivity.this, "已设为：" + labels[which], Toast.LENGTH_SHORT).show();
                     }
                 }).setNegativeButton("取消", null).show();
+    }
+
+    /** 与主程序一致的软件内检查更新：蓝奏云 lite 新版 + 上游核心状态（国内镜像优先）。 */
+    private void showUpdateCheck() {
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage("正在检查更新（国内镜像优先）…");
+        pd.setCancelable(false);
+        pd.show();
+        final Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final LiteUpstreamUpdater.Status status = LiteUpstreamUpdater.check(SettingsActivity.this);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (!isFinishing()) {
+                            try { pd.dismiss(); } catch (Exception ignored) {}
+                        }
+                        if (isFinishing()) return;
+                        StringBuilder msg = new StringBuilder();
+                        msg.append("当前 lite 版本：").append(status.currentVersion).append("\n");
+                        if (status.liteUpdateAvailable && status.liteResult != null) {
+                            msg.append("发现新版：").append(status.liteResult.version)
+                                    .append("（").append(status.liteResult.size).append("）\n");
+                        } else {
+                            msg.append("lite 已是最新版\n");
+                        }
+                        if (status.upstreamCoreTag.length() > 0) {
+                            msg.append("上游核心：").append(status.upstreamCoreTag)
+                                    .append("（通道：").append(status.mirror).append("）\n");
+                        } else {
+                            msg.append("上游核心：暂不可达（已尝试镜像与直连）\n");
+                        }
+                        msg.append("lite 为 Android 4.4 纯 Java 通道，无需替换主程序核心库。");
+                        InkDialog d = new InkDialog(SettingsActivity.this)
+                                .setTitle("检查更新")
+                                .setMessage(msg.toString())
+                                .setNegativeButton("关闭", null);
+                        if (status.liteUpdateAvailable && status.liteResult != null) {
+                            final LanzouUpdate.Result target = status.liteResult;
+                            d.setPositiveButton("下载安装", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface dialog, int which) {
+                                    String err = LanzouUpdate.installApk(
+                                            SettingsActivity.this, target);
+                                    Toast.makeText(SettingsActivity.this,
+                                            err == null ? "已开始下载安装" : err,
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                        d.show();
+                    }
+                });
+            }
+        }, "lite-update-check").start();
     }
 
     /** 创建带细框的卡片容器（不显示分组标题，直接列设置项）。 */

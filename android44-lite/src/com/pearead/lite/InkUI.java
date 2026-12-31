@@ -62,9 +62,11 @@ final class InkUI {
             applyFont(v);
             return;
         }
-        if (v instanceof Button) button((Button) v);
+        // CheckBox 继承自 Button，必须先判 CheckBox，否则会被 button() 套上
+        // 圆角按钮背景与内边距，黑白勾选框就会压在边框左上角错位。
+        if (v instanceof CheckBox) check((CheckBox) v);
+        else if (v instanceof Button) button((Button) v);
         else if (v instanceof EditText) edit((EditText) v);
-        else if (v instanceof CheckBox) check((CheckBox) v);
         else if (v instanceof AbsListView) list((AbsListView) v);
         else if (v instanceof TextView) text((TextView) v);
         applyFont(v);
@@ -175,10 +177,66 @@ final class InkUI {
     }
 
     static void check(CheckBox c) {
+        // 原生 CheckBox 的勾选框是系统蓝色对勾，在墨水屏上既非黑白也留残影；
+        // 统一换成纯黑白方框 + 对勾（API 19 兼容）。
+        c.setButtonDrawable(new InkCheckDrawable(c.getContext()));
+        c.setCompoundDrawablePadding(dp(c, 8));
+        // Android 4.4 的 CompoundButton 按 getGravity() 的垂直分量摆放
+        // buttonDrawable；默认 TOP 会让方框比文字高出一截，居中后对齐。
+        c.setGravity(android.view.Gravity.CENTER_VERTICAL);
         c.setTextColor(Theme.TEXT[0]);
         setSp(c, 16);
         Typeface f = font(c.getContext());
         if (f != null) c.setTypeface(f);
+    }
+
+    /** 墨水屏复选按钮：白底黑框 / 选中黑底白对勾，无渐变与系统强调色。 */
+    private static final class InkCheckDrawable extends Drawable {
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final int size;
+        private boolean checked;
+
+        InkCheckDrawable(Context c) {
+            size = dp(c, 20);
+        }
+
+        @Override public boolean setState(int[] stateSet) {
+            boolean next = false;
+            if (stateSet != null) {
+                for (int s : stateSet) if (s == android.R.attr.state_checked) next = true;
+            }
+            boolean changed = next != checked;
+            checked = next;
+            if (changed) invalidateSelf();
+            return changed || super.setState(stateSet);
+        }
+
+        @Override public void draw(Canvas canvas) {
+            RectF box = new RectF(getBounds());
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setColor(checked ? Theme.TEXT[0] : Theme.BG[0]);
+            canvas.drawRect(box, paint);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setColor(Theme.LINE[0]);
+            paint.setStrokeWidth(1f);
+            canvas.drawRect(box, paint);
+            if (checked) {
+                Path tick = new Path();
+                tick.moveTo(box.left + box.width() * 0.22f, box.top + box.height() * 0.52f);
+                tick.lineTo(box.left + box.width() * 0.44f, box.top + box.height() * 0.74f);
+                tick.lineTo(box.left + box.width() * 0.80f, box.top + box.height() * 0.26f);
+                paint.setColor(Theme.BG[0]);
+                paint.setStrokeWidth(Math.max(2f, box.width() * 0.11f));
+                paint.setStrokeCap(android.graphics.Paint.Cap.SQUARE);
+                canvas.drawPath(tick, paint);
+            }
+        }
+
+        @Override public int getIntrinsicWidth() { return size; }
+        @Override public int getIntrinsicHeight() { return size; }
+        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) { paint.setColorFilter(cf); }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.OPAQUE; }
     }
 
     static void text(TextView t) {
@@ -283,9 +341,9 @@ final class InkUI {
             applyFont(v);
             return;
         }
-        if (v instanceof Button) dialogButton((Button) v);
+        if (v instanceof CheckBox) check((CheckBox) v);
+        else if (v instanceof Button) dialogButton((Button) v);
         else if (v instanceof EditText) edit((EditText) v);
-        else if (v instanceof CheckBox) check((CheckBox) v);
         else if (v instanceof AbsListView) list((AbsListView) v);
         else if (v instanceof TextView) text((TextView) v);
         applyFont(v);

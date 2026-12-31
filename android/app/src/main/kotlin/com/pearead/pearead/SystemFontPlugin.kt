@@ -2,6 +2,8 @@ package com.pearead.pearead
 
 import android.content.Context
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.Settings
 import android.util.Xml
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -29,20 +31,44 @@ import java.util.concurrent.ConcurrentHashMap
 class SystemFontPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var probeThread: HandlerThread? = null
+    private var probeHandler: Handler? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "pearead/system_font")
         channel.setMethodCallHandler(this)
+        // 字体探测会扫描 100+ 系统字库、读取 cmap 并计算采样 hash；
+        // 放到独立后台线程，避免首次进入「我的」时阻塞 UI 触发 ANR。
+        val thread = HandlerThread("pearead-font-probe").apply { start() }
+        probeThread = thread
+        probeHandler = Handler(thread.looper)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        probeHandler?.removeCallbacksAndMessages(null)
+        probeHandler = null
+        probeThread?.quitSafely()
+        probeThread = null
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "read" -> result.success(read())
+            "read" -> {
+                val handler = probeHandler
+                if (handler == null) {
+                    result.success(read())
+                } else {
+                    handler.post {
+                        try {
+                            result.success(read())
+                        } catch (t: Throwable) {
+                            result.error("FONT_PROBE_FAILED", t.message, null)
+                        }
+                    }
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -149,7 +175,9 @@ class SystemFontPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             val f = File(p)
             mapOf(
                 "path" to p,
-                "hash" to hash(p),
+                // 首尾采样 + 文件大小即可识别 ROM 替换同名字体内容，
+                // 避免对 20 个动辄十几 MB 的字库做全文件 SHA-256（低配机 ANR 主因）。
+                "hash" to sampleHash(p),
                 "size" to f.length(),
                 "mtime" to f.lastModified(),
                 "cjk" to isChineseFont(p),
@@ -978,22 +1006,6 @@ class SystemFontPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         fmt.format(java.util.Date(time))
     } catch (_: Throwable) {
         time.toString()
-    }
-
-    /** 内容 hash：ROM 替换同名字体文件内容时，靠它判断需要重新加载。 */
-    private fun hash(path: String): String? = try {
-        val md = MessageDigest.getInstance("SHA-256")
-        File(path).inputStream().use { input ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        md.digest().joinToString("") { "%02x".format(it) }.take(16)
-    } catch (_: Throwable) {
-        null
     }
 
     companion object {

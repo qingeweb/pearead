@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.util.TypedValue;
+
+import java.util.Locale;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -21,11 +23,13 @@ final class PageView extends View {
 
     private final Paint textPaint = new Paint();
     private final Paint hintPaint = new Paint();
+    private final Paint iconPaint = new Paint();
     private int themeIndex = 0;
     private float lineSpacing = 1.55f;
     private float paragraphSpacing = 0.55f;
     private boolean showHeader = true;
     private boolean showFooter = true;
+    private boolean showStatus = true;
     private int[] zones = Prefs.DEFAULT_ZONES;
     private TapListener tapListener;
 
@@ -36,6 +40,15 @@ final class PageView extends View {
     private int pageIndex = 0;
     private int pageCount = 1;
     private boolean flash;
+
+    // 底部状态栏动态数据
+    private float bookProgress = 0f;
+    private int chapterIndex = 0;
+    private int chapterCount = 0;
+    private String clockText = "";
+    private int batteryLevel = -1;
+    private boolean charging = false;
+    private boolean keepLight = false;
 
     /** 页眉/页脚占位（px），供 contentHeight 使用。 */
     private float headerPx = 46f;
@@ -52,11 +65,28 @@ final class PageView extends View {
     /** textSize 单位 sp，按系统缩放换算成 px，避免高密度墨水屏上正文过小。 */
     void applyStyle(int theme, int textSizeSp, float spacing, float paraSpacing,
                     String fontPath, boolean header, boolean footer, int[] tapZones) {
+        applyStyle(theme, textSizeSp, spacing, paraSpacing, fontPath,
+                header, footer, tapZones, false);
+    }
+
+    /** 带字体加粗的重载；加粗只作用于正文，页眉页脚保持原字重。 */
+    void applyStyle(int theme, int textSizeSp, float spacing, float paraSpacing,
+                    String fontPath, boolean header, boolean footer, int[] tapZones,
+                    boolean bold) {
+        applyStyle(theme, textSizeSp, spacing, paraSpacing, fontPath,
+                header, footer, tapZones, bold, showStatus);
+    }
+
+    /** 带底部状态栏开关的重载；状态栏整体可关闭，关闭后仅保留页码。 */
+    void applyStyle(int theme, int textSizeSp, float spacing, float paraSpacing,
+                    String fontPath, boolean header, boolean footer, int[] tapZones,
+                    boolean bold, boolean status) {
         themeIndex = theme;
         lineSpacing = spacing;
         paragraphSpacing = paraSpacing;
         showHeader = header;
         showFooter = footer;
+        showStatus = status;
         if (tapZones != null) zones = tapZones;
 
         float textPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, textSizeSp,
@@ -67,7 +97,13 @@ final class PageView extends View {
         textPaint.setAntiAlias(false);
         textPaint.setDither(false);
 
-        float hintSp = Math.max(14, textSizeSp * 0.75f);
+        // 页眉页脚小字与顶栏统一字号（顶栏同样为 17sp × 全局字体百分比），
+        // 避免底部文字比顶部小字更大；同时随全局字体缩放保持一致。
+        float fontScale = 1f;
+        try {
+            fontScale = new Prefs(getContext()).fontScalePercent() / 100f;
+        } catch (Exception ignored) { }
+        float hintSp = 17f * fontScale;
         hintPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, hintSp,
                 getResources().getDisplayMetrics()));
         hintPaint.setColor(Theme.HINT[theme]);
@@ -76,8 +112,14 @@ final class PageView extends View {
 
         headerPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 52,
                 getResources().getDisplayMetrics());
-        footerPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 40,
-                getResources().getDisplayMetrics());
+        // 底部状态栏为单行（左：时间+电池图标，右：页码+全书百分比），
+        // 整体上移避免贴底；按页脚字号动态预留高度，避免大字号时与正文末行重叠。
+        float density = getResources().getDisplayMetrics().density;
+        float hintDp = hintPaint.getTextSize() / density;
+        footerPx = dip(18) + hintDp;
+        iconPaint.setColor(Theme.HINT[theme]);
+        iconPaint.setAntiAlias(false);
+        iconPaint.setDither(false);
 
         Typeface face = Typeface.DEFAULT;
         if (fontPath != null && fontPath.length() > 0) {
@@ -89,7 +131,17 @@ final class PageView extends View {
         }
         // 正文与页眉页脚必须用同一个字体，否则同一页里会出现两套字形，
         // 看起来就是「有的字大有的字小、有的行偏粗」。
-        textPaint.setTypeface(face);
+        textPaint.setFakeBoldText(false);
+        if (bold) {
+            try {
+                textPaint.setTypeface(Typeface.create(face, Typeface.BOLD));
+            } catch (Exception e) {
+                textPaint.setTypeface(face);
+                textPaint.setFakeBoldText(true);
+            }
+        } else {
+            textPaint.setTypeface(face);
+        }
         hintPaint.setTypeface(face);
         invalidate();
     }
@@ -132,12 +184,29 @@ final class PageView extends View {
     void setContent(String bookTitle, String chapterTitle,
                     Paginator.Line[] pageLines, int index, int count, int animation,
                     String fillSource) {
+        setContent(bookTitle, chapterTitle, pageLines, index, count, animation,
+                fillSource, 0f, 0, 0, "", -1, false, false);
+    }
+
+    /** 带底部状态栏数据的重载：全书进度、章节序号、时间、电量/点亮状态。 */
+    void setContent(String bookTitle, String chapterTitle,
+                    Paginator.Line[] pageLines, int index, int count, int animation,
+                    String fillSource, float bookProgress, int chapterIndex,
+                    int chapterCount, String clockText, int batteryLevel,
+                    boolean charging, boolean keepLight) {
         title = bookTitle == null ? "" : bookTitle;
         subtitle = chapterTitle == null ? "" : chapterTitle;
         this.fillSource = fillSource == null ? "" : fillSource;
         lines = pageLines == null ? new Paginator.Line[0] : pageLines;
         pageIndex = index;
         pageCount = count;
+        this.bookProgress = bookProgress < 0f ? 0f : (bookProgress > 1f ? 1f : bookProgress);
+        this.chapterIndex = chapterIndex;
+        this.chapterCount = chapterCount;
+        this.clockText = clockText == null ? "" : clockText;
+        this.batteryLevel = batteryLevel;
+        this.charging = charging;
+        this.keepLight = keepLight;
         invalidate();
     }
 
@@ -188,20 +257,89 @@ final class PageView extends View {
         }
 
         if (showFooter) {
-            float footY = getHeight() - getPaddingBottom() - 4;
-            if (fillSource.length() > 0) {
+            // 底部状态栏单行并整体上移，避免贴到屏幕最下沿。
+            float footY = getHeight() - getPaddingBottom() - dip(12);
+            if (showStatus) {
                 hintPaint.setTextAlign(Paint.Align.LEFT);
-                String label = "补全:" + fillSource;
-                // 来源过长时截断，避免与右侧页码重叠
-                float maxW = getWidth() * 0.55f;
-                while (label.length() > 2 && hintPaint.measureText(label) > maxW) {
-                    label = label.substring(0, label.length() - 2) + "…";
+                float lx = getPaddingLeft();
+                if (fillSource.length() > 0) {
+                    String label = "补全:" + fillSource;
+                    float maxW = getWidth() * 0.28f;
+                    while (label.length() > 2 && hintPaint.measureText(label) > maxW) {
+                        label = label.substring(0, label.length() - 2) + "…";
+                    }
+                    canvas.drawText(label, lx, footY, hintPaint);
+                    lx += hintPaint.measureText(label) + dip(8);
                 }
-                canvas.drawText(label, getPaddingLeft(), footY, hintPaint);
+                if (clockText.length() > 0) {
+                    canvas.drawText(clockText, lx, footY, hintPaint);
+                    lx += hintPaint.measureText(clockText) + dip(6);
+                }
+                // 电池图标与文字等高，不单独显示电池百分比数字
+                float iconH = hintPaint.getTextSize() * 0.74f;
+                float iconW = iconH * 1.55f;
+                drawStatusIcon(canvas, lx, footY - iconH, iconW, iconH);
+                hintPaint.setTextAlign(Paint.Align.RIGHT);
+                // 右下角先「X / XX」页码，后接全书百分比（不带「全书」二字）
+                String pct = String.format(Locale.CHINA, "%.1f%%", bookProgress * 100f);
+                String foot = (pageIndex + 1) + " / " + pageCount;
+                canvas.drawText(foot + "     " + pct, getWidth() - getPaddingRight(), footY, hintPaint);
+            } else {
+                if (fillSource.length() > 0) {
+                    hintPaint.setTextAlign(Paint.Align.LEFT);
+                    String label = "补全:" + fillSource;
+                    float maxW = getWidth() * 0.55f;
+                    while (label.length() > 2 && hintPaint.measureText(label) > maxW) {
+                        label = label.substring(0, label.length() - 2) + "…";
+                    }
+                    canvas.drawText(label, getPaddingLeft(), footY, hintPaint);
+                }
+                hintPaint.setTextAlign(Paint.Align.RIGHT);
+                String foot = (pageIndex + 1) + " / " + pageCount;
+                canvas.drawText(foot, getWidth() - getPaddingRight(), footY, hintPaint);
             }
-            hintPaint.setTextAlign(Paint.Align.RIGHT);
-            String foot = (pageIndex + 1) + " / " + pageCount;
-            canvas.drawText(foot, getWidth() - getPaddingRight(), footY, hintPaint);
+        }
+    }
+
+    private float dip(float v) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                getResources().getDisplayMetrics());
+    }
+
+    /** 墨水屏纯黑白状态图标：电池电量 + 充电闪电 + 屏幕常亮（点亮）太阳标记，尺寸随文字缩放。 */
+    private void drawStatusIcon(Canvas c, float x, float y, float w, float h) {
+        float stroke = Math.max(1f, h * 0.09f);
+        float bodyW = w - h * 0.22f;
+        iconPaint.setColor(Theme.HINT[themeIndex]);
+        c.drawRect(x, y, x + bodyW, y + h, iconPaint);
+        iconPaint.setColor(Theme.BG[themeIndex]);
+        c.drawRect(x + stroke, y + stroke, x + bodyW - stroke, y + h - stroke, iconPaint);
+        iconPaint.setColor(Theme.HINT[themeIndex]);
+        c.drawRect(x + bodyW + h * 0.07f, y + h * 0.28f, x + w, y + h * 0.72f, iconPaint);
+        if (batteryLevel > 0) {
+            float ratio = Math.min(1f, batteryLevel / 100f);
+            float innerW = Math.max(0f, bodyW - 2 * stroke) * ratio;
+            c.drawRect(x + stroke, y + stroke, x + stroke + innerW, y + h - stroke, iconPaint);
+        }
+        if (charging) {
+            iconPaint.setColor(Theme.BG[themeIndex]);
+            float cx = x + bodyW * 0.5f;
+            float lw = Math.max(1f, h * 0.09f);
+            c.drawRect(cx - lw, y + h * 0.08f, cx + lw, y + h * 0.55f, iconPaint);
+            c.drawRect(cx - lw, y + h * 0.45f, cx + lw * 2, y + h - h * 0.08f, iconPaint);
+        }
+        if (keepLight) {
+            float sx = x + w + h * 0.45f;
+            float sy = y + h * 0.5f;
+            float r = h * 0.22f;
+            float reach = h * 0.44f;
+            float rayW = Math.max(1f, h * 0.05f);
+            iconPaint.setColor(Theme.HINT[themeIndex]);
+            c.drawCircle(sx, sy, r, iconPaint);
+            c.drawRect(sx - rayW / 2, sy - reach, sx + rayW / 2, sy - r - h * 0.08f, iconPaint);
+            c.drawRect(sx - rayW / 2, sy + r + h * 0.08f, sx + rayW / 2, sy + reach, iconPaint);
+            c.drawRect(sx - reach, sy - rayW / 2, sx - r - h * 0.08f, sy + rayW / 2, iconPaint);
+            c.drawRect(sx + r + h * 0.08f, sy - rayW / 2, sx + reach, sy + rayW / 2, iconPaint);
         }
     }
 

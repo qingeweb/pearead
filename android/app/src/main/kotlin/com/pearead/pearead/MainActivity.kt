@@ -30,6 +30,8 @@ class MainActivity : FlutterActivity() {
     private var coreRestartChannel: MethodChannel? = null
     private var rendererChannel: MethodChannel? = null
     private var pictureInPictureChannel: MethodChannel? = null
+    private var deeplinkChannel: MethodChannel? = null
+    private var pendingDeeplink: String? = null
     private var pictureInPictureAutoEnter = false
     private var pictureInPictureParams: PictureInPictureParams? = null
     private var lastPictureInPictureUpdate: PictureInPictureUpdate? = null
@@ -71,6 +73,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.data?.toString()?.let { pendingDeeplink = it }
         ScreenCaptureProtection.applyPersisted(
             window,
             getSharedPreferences(
@@ -78,6 +81,14 @@ class MainActivity : FlutterActivity() {
                 MODE_PRIVATE,
             ),
         )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.toString()?.let { link ->
+            pendingDeeplink = link
+            deeplinkChannel?.invokeMethod("onLink", link)
+        }
     }
 
     override fun getFlutterShellArgs(): FlutterShellArgs =
@@ -89,6 +100,21 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        deeplinkChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "pearead/deeplink",
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    if (call.method == "takeInitialLink") {
+                        result.success(pendingDeeplink)
+                        pendingDeeplink = null
+                    } else {
+                        result.notImplemented()
+                    }
+                }
+            }
 
         // Native ExoPlayer host for DRM short dramas (CENC streaming decrypt).
         flutterEngine.plugins.add(NativePlayerPlugin())

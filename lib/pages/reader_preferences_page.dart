@@ -8,6 +8,7 @@ import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/reader_device.dart';
 import '../services/reader_preferences.dart';
 import '../services/reader_style_store.dart';
+import '../services/system_font_service.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/reader/reader_tap_zone_sheet.dart';
 import '../widgets/reader/reader_theme.dart';
@@ -170,13 +171,19 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<ReaderFont?> _pickImportedFont() async {
+    final font = await SystemFontService.instance.pickImportedFont();
+    if (font == null) return null;
+    return ReaderFont(path: font.path, name: font.name);
+  }
+
   Future<void> _pickFont() async {
     final selection = await showReaderFontPicker(
       context: context,
       preset: _value.themePreset,
       currentPath: _value.fontPath,
       currentName: _value.fontName,
-      onPickFont: _device.pickFont,
+      onPickFont: _pickImportedFont,
       currentBuiltinSerif: _value.builtinSerifFont,
     );
     if (selection == null || !mounted) return;

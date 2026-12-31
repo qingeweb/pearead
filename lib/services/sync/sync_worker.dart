@@ -24,6 +24,45 @@ final class PreparePublishWork extends SyncWorkRequest {
   final int sequence;
 }
 
+/// 解码 + 合并 + 发布编码融合任务：跨 isolate 只传压缩原始字节。
+final class DecodeMergePublishWork extends SyncWorkRequest {
+  DecodeMergePublishWork(this.local, this.ordered, this.raw, this.actor, this.sequence,
+      [this.baselineValues]);
+  final SyncDocument local;
+  final List<String> ordered;
+  final Map<String, Uint8List?> raw;
+  final String actor;
+  final int sequence;
+  final Map<String, dynamic>? baselineValues;
+}
+
+/// 增量合并补下槽：只处理新到的槽，不重复解码已合并的旧槽。
+final class MergeAdditionalSlotsWork extends SyncWorkRequest {
+  MergeAdditionalSlotsWork(this.base, this.ordered, this.raw, this.actor, this.sequence,
+      [this.baselineValues]);
+  final SyncDocument base;
+  final List<String> ordered;
+  final Map<String, Uint8List?> raw;
+  final String actor;
+  final int sequence;
+  final Map<String, dynamic>? baselineValues;
+}
+
+final class EncodeBaselineWork extends SyncWorkRequest {
+  EncodeBaselineWork(this.values);
+  final Map<String, dynamic> values;
+}
+
+final class EncodeProfileStringsWork extends SyncWorkRequest {
+  EncodeProfileStringsWork(this.prepared, {
+    required this.needDocument,
+    required this.needBaseline,
+  });
+  final PreparedSyncProfile prepared;
+  final bool needDocument;
+  final bool needBaseline;
+}
+
 final class ReadProfileWork extends SyncWorkRequest {
   ReadProfileWork(this.raw, this.errorMessage);
   final Object? raw;
@@ -31,9 +70,12 @@ final class ReadProfileWork extends SyncWorkRequest {
 }
 
 final class EncodeProfileWork extends SyncWorkRequest {
-  EncodeProfileWork(this.prepared, this.includeUpstream);
+  EncodeProfileWork(this.prepared, this.includeUpstream,
+      {this.documentJson, this.baselineJson});
   final PreparedSyncProfile prepared;
   final bool includeUpstream;
+  final String? documentJson;
+  final String? baselineJson;
 }
 
 final class DiffCaptureWork extends SyncWorkRequest {
@@ -93,10 +135,26 @@ Object? _runWork(SyncWorkRequest request) => switch (request) {
   DecodeSlotsWork(:final ordered, :final raw) => decodeSlots(ordered, raw),
   PreparePublishWork(:final local, :final slots, :final actor, :final sequence) =>
       prepareSyncPublish(local, slots, actor, sequence),
+  DecodeMergePublishWork(:final local, :final ordered, :final raw, :final actor,
+      :final sequence, :final baselineValues) =>
+      decodeMergePublish(local, ordered, raw, actor, sequence,
+          baselineValues: baselineValues),
+  MergeAdditionalSlotsWork(:final base, :final ordered, :final raw, :final actor,
+      :final sequence, :final baselineValues) =>
+      mergeAdditionalSlots(base, ordered, raw, actor, sequence,
+          baselineValues: baselineValues),
+  EncodeBaselineWork(:final values) => encodeBaselineValues(values),
+  EncodeProfileStringsWork(:final prepared, :final needDocument, :final needBaseline) =>
+      encodeProfileStrings(prepared,
+          needDocument: needDocument, needBaseline: needBaseline),
   ReadProfileWork(:final raw, :final errorMessage) =>
       readProfileState(raw, errorMessage),
-  EncodeProfileWork(:final prepared, :final includeUpstream) =>
-      encodePreparedProfile(prepared, includeUpstream: includeUpstream),
+  EncodeProfileWork(:final prepared, :final includeUpstream,
+      :final documentJson, :final baselineJson) =>
+      encodePreparedProfile(prepared,
+          includeUpstream: includeUpstream,
+          documentJson: documentJson,
+          baselineJson: baselineJson),
   DiffCaptureWork(:final current, :final baseline, :final pending) =>
       diffLocalCapture(current, baseline, pending),
   SnapshotFromBackupWork(:final backup) => snapshotFromBackup(backup),
@@ -210,8 +268,12 @@ class SyncWorker {
   /// 超时后重建 worker，让下一次重试可以自恢复。
   static const _startTimeout = Duration(seconds: 30);
   static const _computeTimeout = Duration(seconds: 120);
+  // 低配 RK3566 上合并 + 指纹 + gzip 编码整段可能明显超过 120s；
+  // 若 worker 在这一步硬超时，同步会一直重试却永远无法写回。
+  static const _publishComputeTimeout = Duration(seconds: 300);
+  static const _decodeComputeTimeout = Duration(seconds: 180);
 
-  Future<T> run<T>(SyncWorkRequest request) async {
+  Future<T> run<T>(SyncWorkRequest request, {Duration? timeout}) async {
     final port = await _ensurePort().timeout(
       _startTimeout,
       onTimeout: () {
@@ -223,8 +285,14 @@ class SyncWorker {
     final completer = Completer<T>();
     _pending[id] = completer;
     port.send(_SyncWorkEnvelope(id, request));
+    final limit = timeout ??
+        (request is PreparePublishWork || request is DecodeMergePublishWork
+            ? _publishComputeTimeout
+            : request is DecodeSlotsWork
+            ? _decodeComputeTimeout
+            : _computeTimeout);
     return completer.future.timeout(
-      _computeTimeout,
+      limit,
       onTimeout: () {
         _reset('同步计算进程无响应');
         throw StateError('同步计算超时，已自动重启，本机记录已保留');

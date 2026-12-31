@@ -55,6 +55,7 @@ import 'services/app_style_tokens.dart';
 import 'services/api_client.dart';
 import 'services/ai_reading/ai_controller.dart';
 import 'services/sync/multi_device_sync_service.dart';
+import 'services/legado_deeplink.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
@@ -469,6 +470,17 @@ class _PeareadState extends State<Pearead> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    LegadoDeeplinkService.instance.start();
+    LegadoDeeplinkService.instance.incoming.addListener(_onIncomingDeeplink);
+  }
+
+  Future<void> _onIncomingDeeplink() async {
+    final link = LegadoDeeplinkService.instance.incoming.value;
+    if (link == null || link.isEmpty) return;
+    LegadoDeeplinkService.instance.incoming.value = null;
+    final ctx = _navigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    await handleLegadoDeeplink(ctx, link);
   }
 
   /// 用户在系统设置里换字体后切回 App，重新探测并应用，无需重启。
@@ -495,6 +507,9 @@ class _PeareadState extends State<Pearead> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    LegadoDeeplinkService.instance.incoming.removeListener(
+      _onIncomingDeeplink,
+    );
     if (!_localDataReady.isCompleted) _localDataReady.complete();
     BackendService.instance.cancelStartupTimeout();
     _audioRoutes.dispose();

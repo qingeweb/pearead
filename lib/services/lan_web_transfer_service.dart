@@ -58,6 +58,8 @@ class LanWebInterface {
       }
     }
     result.sort((a, b) {
+      final byScore = _lanScore(b).compareTo(_lanScore(a));
+      if (byScore != 0) return byScore;
       final byName = a.name.compareTo(b.name);
       return byName != 0
           ? byName
@@ -975,6 +977,30 @@ const _managementPage = r'''<!doctype html>
 <script>
 (()=>{const $=id=>document.getElementById(id),message=$('message');let session=null,previewId=null;const say=text=>{message.textContent=text};const saved=()=>{try{return JSON.parse(sessionStorage.getItem('lan-session')||'null')}catch(_){return null}};const api=async(path,options={})=>{const headers=new Headers(options.headers||{});if(session){headers.set('Authorization','Bearer '+session.token);headers.set('X-CSRF-Token',session.csrfToken)}const response=await fetch(path,{...options,headers,cache:'no-store',credentials:'omit',redirect:'error'});let body={};try{body=await response.json()}catch(_){}if(!response.ok)throw new Error(body.error||('请求失败（'+response.status+'）'));return body};const unlock=async token=>{const result=await api('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});session={token:result.token,csrfToken:result.csrfToken,expiresAt:result.expiresAt};sessionStorage.setItem('lan-session',JSON.stringify(session));$('pairPanel').hidden=true;$('app').hidden=false;$('sessionInfo').textContent='会话到期：'+new Date(result.expiresAt).toLocaleTimeString();await refreshBooks()};const refreshBooks=async()=>{const data=await api('/api/books');const root=$('books');root.replaceChildren();if(!data.books.length){root.textContent='书架中还没有本机导入书籍。';return}for(const book of data.books){const row=document.createElement('div');row.className='book';const title=document.createElement('strong');title.textContent=book.title;const meta=document.createElement('div');meta.className='muted';meta.textContent=(book.author||'作者未知')+' · '+book.format.toUpperCase();row.append(title,meta);root.append(row)}};$('connect').onclick=async()=>{try{say('正在连接…');await unlock($('pairToken').value.trim());say('连接成功')}catch(error){say(error.message)}};$('refresh').onclick=async()=>{try{await refreshBooks();say('书架已刷新')}catch(error){say(error.message)}};$('upload').onclick=async()=>{const file=$('file').files[0];if(!file){say('请先选择 TXT 或 EPUB 文件');return}if(file.size>32*1024*1024){say('文件超过 32 MB 上限');return}try{say('正在安全上传并生成预览…');const url='/api/uploads/preview?filename='+encodeURIComponent(file.name);const result=await api(url,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file});previewId=result.id;const box=document.createElement('div');box.className='preview';const text=document.createElement('p');text.textContent='书名：'+result.title+'；作者：'+(result.author||'未知')+'；格式：'+result.format.toUpperCase()+'；章节：'+result.chapterCount+'；大小：'+result.size+' 字节。';const confirm=document.createElement('button');confirm.textContent='确认导入并加入本机书架';confirm.onclick=async()=>{confirm.disabled=true;try{const imported=await api('/api/uploads/'+encodeURIComponent(previewId)+'/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});previewId=null;$('preview').replaceChildren();await refreshBooks();say('已导入《'+imported.title+'》并加入本机书架')}catch(error){confirm.disabled=false;say(error.message)}};const cancel=document.createElement('button');cancel.className='secondary';cancel.textContent='取消';cancel.onclick=async()=>{try{await api('/api/uploads/'+encodeURIComponent(previewId),{method:'DELETE'});previewId=null;$('preview').replaceChildren();say('已取消，暂存文件已删除')}catch(error){say(error.message)}};box.append(text,confirm,cancel);$('preview').replaceChildren(box);say('预览已就绪，请核对后确认导入。')}catch(error){say(error.message)}};$('disconnect').onclick=async()=>{try{await api('/api/session/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(_){}session=null;sessionStorage.removeItem('lan-session');$('app').hidden=true;$('pairPanel').hidden=false;$('pairToken').value='';$('preview').replaceChildren();say('会话已断开')};const existing=saved();if(existing&&new Date(existing.expiresAt)>new Date()){session=existing;$('pairPanel').hidden=true;$('app').hidden=false;$('sessionInfo').textContent='会话到期：'+new Date(existing.expiresAt).toLocaleTimeString();refreshBooks().catch(error=>{session=null;sessionStorage.removeItem('lan-session');$('app').hidden=true;$('pairPanel').hidden=false;say(error.message)})}else if(existing)sessionStorage.removeItem('lan-session')})();
 </script></body></html>''';
+
+int _lanScore(LanWebInterface candidate) {
+  final name = candidate.name.toLowerCase();
+  var score = 0;
+  if (name.contains('wlan') ||
+      name.contains('wifi') ||
+      name.startsWith('eth') ||
+      name.contains('ap')) {
+    score += 100;
+  }
+  // 蜂窝网络（rmnet/ccmn/pdp）与 VPN 隧道不是同一 WiFi 下的局域网。
+  if (name.contains('rmnet') ||
+      name.contains('ccmn') ||
+      name.contains('pdp') ||
+      name.contains('tun') ||
+      name.contains('ppp') ||
+      name.contains('vpn')) {
+    score -= 100;
+  }
+  if (candidate.prefixLength >= 8 && candidate.prefixLength <= 30) {
+    score += 20;
+  }
+  return score;
+}
 
 String _networkAddress(InternetAddress address, int prefixLength) {
   if (address.type != InternetAddressType.IPv4 ||

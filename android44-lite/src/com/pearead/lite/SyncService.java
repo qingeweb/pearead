@@ -41,16 +41,32 @@ final class SyncService {
     private static final String K_ETAGS = "crdt_etags_v1"; // 文件名 -> ETag，增量同步跳过未变 slot
     private static final String K_PUBLISHED = "crdt_published_v2"; // 上次写回的文档指纹，幂等跳过重复 PUT
     private static final String K_LAST_STATS_PUBLISH = "crdt_last_stats_publish_v1"; // 统计写回节流时间戳
+    private static final String K_LAST_FULL_PUBLISH = "crdt_last_full_publish_v1"; // 上次整份写回时间（后台低频节流）
+    private static final String K_PUBLISHED_SHELF_SIZE = "crdt_published_shelf_size_v1"; // 上次写回时的书架数量
     private static final String K_INDEX_HASH = "crdt_index_hash_v1"; // 可读清单指纹
+    private static final String K_LAST_PRUNE = "crdt_last_prune_v1"; // 历史槽清理节流时间戳
     private static final String MERGED_CACHE = "crdt_merged_cache.json"; // 合并后 CRDT 文档本地缓存
     // 缓存落盘（~1.2MB 序列化 + eMMC 写入，单核上 2s+）与同步主线程解耦：
     // 同步结果已导入且云端已一致，缓存只影响下次同步是否增量，放后台单线程顺序写。
     private static final Object CACHE_LOCK = new Object();
+    // 低配机上云盘后台同步与局域网同步若同时执行，会互相抢占 CPU 与内存导致耗时翻倍；
+    // 所有同步入口统一串行，避免缓存/文档并发读写与重复写回。
+    private static final Object SYNC_LOCK = new Object();
     private static final java.util.concurrent.ExecutorService CACHE_WRITER =
             java.util.concurrent.Executors.newSingleThreadExecutor(
                     new java.util.concurrent.ThreadFactory() {
                         @Override public Thread newThread(Runnable r) {
                             Thread t = new Thread(r, "crdt-cache-write");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    });
+    // 历史槽删除与网络往返放到后台，不让 DELETE 阻塞用户感知的同步耗时。
+    private static final java.util.concurrent.ExecutorService PRUNE_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(
+                    new java.util.concurrent.ThreadFactory() {
+                        @Override public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "crdt-slot-prune");
                             t.setDaemon(true);
                             return t;
                         }
@@ -74,12 +90,16 @@ final class SyncService {
     private final SharedPreferences sp;
     private final Context context;
     private final SyncBackend backend;
+    // 后台自动同步才启用统计写回节流；用户手动点同步时立即写回，不丢数据。
+    private boolean backgroundSync = false;
 
     SyncService(Context context) {
         this.context = context;
         this.sp = context.getSharedPreferences(SP, Context.MODE_PRIVATE);
         this.backend = new SyncBackend(context);
     }
+
+    void setBackgroundSync(boolean yes) { this.backgroundSync = yes; }
 
     SyncBackend backend() { return backend; }
 
@@ -212,6 +232,14 @@ final class SyncService {
             sp.edit().putString(K_ACTOR, a).commit();
         }
         return a;
+    }
+
+    /** 本机 8 位同步设备码，用于局域网区分不同安装（不展示设备型号）。 */
+    static String deviceCode(android.content.Context ctx) {
+        try {
+            String a = new SyncService(ctx).actor();
+            return a.length() >= 8 ? a.substring(0, 8) : "";
+        } catch (Exception ignored) { return ""; }
     }
 
     private long sequence() {
@@ -375,10 +403,11 @@ final class SyncService {
      * 只写 portable id 且未删除的书；与本地书架/进度写入同一个 slot。
      */
     /** 统计待写回条数（不修改文档），供写回节流判定。 */
-    private static int countPendingReadingStats(Crdt.Document doc, Prefs prefs, String actor) {
+    private static int countPendingReadingStats(Crdt.Document doc, String actor,
+            java.util.Map<String, java.util.Map<String, Integer>> merged) {
         int count = 0;
         for (java.util.Map.Entry<String, java.util.Map<String, Integer>> e
-                : prefs.mergedStatsByBook().entrySet()) {
+                : merged.entrySet()) {
             String bookId = e.getKey();
             if (!Prefs.portableId(bookId)) continue;
             java.util.Map<String, Object> value = new java.util.LinkedHashMap<String, Object>();
@@ -394,8 +423,8 @@ final class SyncService {
         return count;
     }
 
-    private int writeReadingStats(Crdt.Document doc, Prefs prefs, String actor, long wall) {
-        java.util.Map<String, java.util.Map<String, Integer>> merged = prefs.mergedStatsByBook();
+    private int writeReadingStats(Crdt.Document doc, String actor, long wall,
+            java.util.Map<String, java.util.Map<String, Integer>> merged) {
         int written = 0;
         for (java.util.Map.Entry<String, java.util.Map<String, Integer>> e : merged.entrySet()) {
             String bookId = e.getKey();
@@ -447,8 +476,20 @@ final class SyncService {
 
     /** 执行一次完整同步；online 非空时双向同步番茄书进度。 */
     SyncResult sync(LiteShelf shelf, OnlineLibrary online) throws Exception {
+        return sync(backend.open(), shelf, online);
+    }
+
+    /** 使用指定传输执行一次完整同步（局域网本机目录合并，不改云盘配置）。 */
+    SyncResult sync(SyncTransport transport, LiteShelf shelf, OnlineLibrary online) throws Exception {
+        synchronized (SYNC_LOCK) {
+            return doSync(transport, shelf, online);
+        }
+    }
+
+    private SyncResult doSync(SyncTransport transport, LiteShelf shelf, OnlineLibrary online)
+            throws Exception {
         SyncResult result = new SyncResult();
-        SyncTransport dav = backend.open();
+        SyncTransport dav = transport;
         // 不再单独发 MKCOL：目录已存在时坚果云返回 405/400，白白多一次往返。
         // 后续 PROPFIND(list) 已能验证目录可用，省一次请求加快同步。
 
@@ -508,6 +549,16 @@ final class SyncService {
                 continue; // 未变化：直接复用 merged 缓存
             }
             changedNames.add(name);
+        }
+        // 只下载最近活跃设备的最新槽：每台设备写出的都是完整合并文档，
+        // 历史安装残留的旧槽无需重复下载解码，随后由 pruneStaleSlots 清理。
+        // 与主程序一致的 2 台口径（本机 + 最近 1 台，最多 2 槽）。
+        Map<String, Long> slotTimes = null;
+        if (changedNames.size() > 2) {
+            try { slotTimes = dav.updatedAt(); } catch (Exception ignored) {}
+        }
+        if (slotTimes != null && !slotTimes.isEmpty()) {
+            changedNames = recentSlots(changedNames, slotTimes, myActor);
         }
         final int workers = dav.parallel() ? Math.min(3, changedNames.size()) : 0;
         java.util.concurrent.ExecutorService pool = workers > 1
@@ -785,18 +836,31 @@ final class SyncService {
         // 4b. 统计同构写回：把「远端基线 + 本地」逐天 max 后的全量统计写成 rt|bookId，
         //     wall 用当前时间确保覆盖旧版本；因写入的是全量 max，主程序再按 per-day max
         //     合并后结果不变（幂等、不污染、不丢任何设备记录的天数）。
-        final Prefs statsPrefs = new Prefs(context);
-        final int pendingStats = countPendingReadingStats(merged, statsPrefs, myActor);
+        // 复用一次 stats 扫描，避免 low-end 机上重复遍历全部 SharedPreferences。
+        final java.util.Map<String, java.util.Map<String, Integer>> mergedStats =
+                new Prefs(context).mergedStatsByBook();
+        final int pendingStats = countPendingReadingStats(merged, myActor, mergedStats);
         final long lastStatsPublish = sp.getLong(K_LAST_STATS_PUBLISH, 0);
-        // 统计写回节流：无书架变更且仅 1~2 条统计变化时，2 分钟内不重复序列化并 PUT
-        // 整份 ~700KB 文档。统计数据已由 applyReadingStats 落地本机 Prefs，
-        // 下次同步（或书架变更 / 变化超过 2 条）会用全量 mergedStatsByBook 补齐，不丢数据。
-        if (result.localChanges == 0 && pendingStats > 0 && pendingStats <= 2
-                && lastStatsPublish > 0 && wall - lastStatsPublish < 120000L) {
+        // 后台自动同步不再为翻页产生的阅读记录做整份写回：
+        // JDRead 上每轮指纹序列化 ~8.8s + 写回序列化 ~1.8s + PUT ~1.3s，占单轮 ~12s。
+        // 只有结构性变更（加书/删书/漫画听书）或距上次写回 ≥ 10 分钟时才放行一次整份写回；
+        // 本机阅读进度/统计已落地 Prefs，手动点同步仍即时写回，不丢数据，多端同步也照常补齐。
+        boolean pendingDeletesNow = !deletions.isEmpty() || !mediaStore.pendingDeletions().isEmpty();
+        int shelfSizeNow = shelf.books() == null ? 0 : shelf.books().size();
+        int publishedShelfSize = sp.getInt(K_PUBLISHED_SHELF_SIZE, -1);
+        boolean shelfStructureChanged = pendingDeletesNow
+                || (publishedShelfSize >= 0 && shelfSizeNow != publishedShelfSize);
+        long lastFullPublish = sp.getLong(K_LAST_FULL_PUBLISH, 0);
+        boolean skipBackgroundPublish = backgroundSync && !shelfStructureChanged
+                && lastFullPublish > 0 && wall - lastFullPublish < 600000L;
+        if (skipBackgroundPublish || (backgroundSync && result.localChanges == 0
+                && pendingStats > 0 && pendingStats <= 2
+                && lastStatsPublish > 0 && wall - lastStatsPublish < 600000L)) {
             result.statsWritten = 0;
-            Log.i(TAG, "统计写回节流：跳过 " + pendingStats + " 条统计写回（2 分钟内已写回）");
+            Log.i(TAG, "后台写回节流：跳过 " + pendingStats + " 条统计与整份写回（距上次写回 "
+                    + ((wall - lastFullPublish) / 1000L) + "s）");
         } else {
-            result.statsWritten = writeReadingStats(merged, statsPrefs, myActor, wall);
+            result.statsWritten = writeReadingStats(merged, myActor, wall, mergedStats);
             if (result.localChanges == 0 && result.statsWritten > 0) {
                 sp.edit().putLong(K_LAST_STATS_PUBLISH, wall).commit();
             }
@@ -805,9 +869,9 @@ final class SyncService {
         Log.i(TAG, "阶段耗时 本地写回集=" + (tChanges - tImport) + "ms 累计=" + (tChanges - t0) + "ms");
 
         // 与主程序同口径：文档指纹未变则不重复 PUT（省一次 ~700KB 上行 + 服务端处理）。
-        // 远端数据已经由各自的设备槽位承载，本机没有新变更时无需重复 PUT 整份合并文档，
-        // 也省掉对 ~700KB 文档做一次指纹序列化（低配机约 2~4 秒）。
-        boolean needPublish = result.localChanges > 0 || result.statsWritten > 0;
+        // 后台节流期间连指纹序列化一并跳过，省 JDRead 上 ~8.8s 的整份 JSON 序列化。
+        boolean needPublish = !skipBackgroundPublish
+                && (result.localChanges > 0 || result.statsWritten > 0);
         String mergedDocJson = needPublish ? Crdt.syncJson(merged) : null;
         String fingerprint = needPublish
                 ? Crdt.sha256HexOfUtf8(mergedDocJson)
@@ -839,9 +903,12 @@ final class SyncService {
                 String newEtag = dav.etag(filename);
                 if (newEtag != null && newEtag.length() > 0) nextEtags.put(filename, newEtag);
             } catch (Exception ignored) {}
-            sp.edit().putLong(K_SEQUENCE, seq).putString(K_PUBLISHED, fingerprint).commit();
+            sp.edit().putLong(K_SEQUENCE, seq).putString(K_PUBLISHED, fingerprint)
+                    .putLong(K_LAST_FULL_PUBLISH, wall)
+                    .putInt(K_PUBLISHED_SHELF_SIZE, shelfSizeNow).commit();
         } else {
-            Log.i(TAG, "文档指纹未变，跳过写回（总耗时 " + (System.currentTimeMillis() - t0) + "ms）");
+            Log.i(TAG, "后台节流或文档指纹未变，跳过整份写回（总耗时 "
+                    + (System.currentTimeMillis() - t0) + "ms）");
         }
         long tAfterWrite = System.currentTimeMillis();
         // 可读清单（设备标识+备份时间）只在真正写回时更新一次，稳态同步省一次 PUT
@@ -849,13 +916,15 @@ final class SyncService {
         long tAfterIndex = System.currentTimeMillis();
         Log.i(TAG, "阶段耗时 清单=" + (tAfterIndex - tAfterWrite) + "ms 累计=" + (tAfterIndex - t0) + "ms");
 
-        pruneStaleSlots(dav);
-        dav.close();
+        // 历史槽清理（含 DELETE 网络往返）移到后台，不阻塞本次同步返回；
+        // dav 的关闭也一并放到该后台任务末尾，避免连接被提前关掉。
+        schedulePrune(dav);
         // 写回成功后才把 ETag 与合并缓存落盘；失败下次全量重读，绝不丢数据
         // 稳态无变化时不重写 ~700KB 合并缓存与 ETag 表，省一次全量 JSON 序列化 + 落盘
-        boolean cacheUnchanged = incremental && changedSlots == 0
-                && result.localChanges == 0 && result.statsWritten == 0
-                && !didPublish && etagsRelevantUnchanged(cachedEtags, nextEtags);
+        boolean cacheUnchanged = !didPublish && incremental && changedSlots == 0
+                && etagsRelevantUnchanged(cachedEtags, nextEtags)
+                && (skipBackgroundPublish
+                    || (result.localChanges == 0 && result.statsWritten == 0));
         if (!cacheUnchanged) {
             final String readyJson = mergedDocJson;
             final Crdt.Document cacheDoc = merged;
@@ -884,56 +953,121 @@ final class SyncService {
         return result;
     }
 
-    private long lastPrune = 0L;
-
-    /** 同步成功后清理长期不用的历史设备槽，保留最近活跃 3 台与本机；失败不影响同步。 */
-    private void pruneStaleSlots(SyncTransport dav) {
+    /** 后台清理历史槽（保留 2 台设备的最新槽），60 秒内不重复执行；失败不影响同步。 */
+    private void schedulePrune(final SyncTransport dav) {
         long now = System.currentTimeMillis();
-        if (lastPrune > 0 && now - lastPrune < 86400000L) return;
+        if (now - sp.getLong(K_LAST_PRUNE, 0) < 60000L) {
+            dav.close();
+            return;
+        }
+        PRUNE_EXECUTOR.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    pruneStaleSlots(dav);
+                    sp.edit().putLong(K_LAST_PRUNE, System.currentTimeMillis()).commit();
+                } finally {
+                    dav.close();
+                }
+            }
+        });
+    }
+
+    /** 同步成功后清理长期不用的历史槽，保留本机 + 最近 1 台的最新槽；失败不影响同步。 */
+    private void pruneStaleSlots(SyncTransport dav) {
         try {
             Map<String, Long> updated = dav.updatedAt();
             if (updated == null || updated.isEmpty()) return;
-            List<String> victims = staleSlots(updated, actor(), now);
-            for (String name : victims) dav.delete(name);
-            if (!victims.isEmpty()) {
-                lastPrune = now;
-                Log.i(TAG, "清理历史设备槽 " + victims.size() + " 个");
+            List<String> victims = staleSlots(updated, actor());
+            int deleted = 0;
+            for (String name : victims) {
+                try { dav.delete(name); deleted++; }
+                catch (Exception e) { Log.w(TAG, "清理槽失败 " + name + ": " + e.getMessage()); }
             }
-        } catch (Exception ignored) {}
+            if (deleted > 0) {
+                Log.i(TAG, "清理历史设备槽 " + deleted + " 个（剩余 " + updated.size() + " 槽）");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "清理历史槽异常: " + e.getMessage());
+        }
     }
 
-    /** 与主程序同口径：保留本机 + 最近活跃 2 台；其余需超过 7 天未更新，单次最多 2 台。 */
-    static List<String> staleSlots(final Map<String, Long> updated,
-                                   String selfActor, long nowMs) {
+    /**
+     * 与主程序同口径：只读取最近活跃 2 台设备（本机 + 最近 1 台）的最新槽，最多 2 个。
+     * 同设备 .a/.b 交替写出的旧槽无需下载解码（每台设备写出的都是完整合并文档）。
+     */
+    static List<String> recentSlots(final List<String> names,
+                                    final Map<String, Long> times,
+                                    String selfActor) {
         Map<String, Long> byActor = new LinkedHashMap<String, Long>();
+        Map<String, String> latestByActor = new LinkedHashMap<String, String>();
+        for (String name : names) {
+            if (name.length() < 32) continue;
+            String act = name.substring(0, 32);
+            long t = times.containsKey(name) ? times.get(name) : 0L;
+            Long prev = byActor.get(act);
+            if (prev == null || t > prev) {
+                byActor.put(act, t);
+                latestByActor.put(act, name);
+            }
+        }
+        final Map<String, Long> order = byActor;
+        List<String> actors = new ArrayList<String>(byActor.keySet());
+        Collections.sort(actors, new Comparator<String>() {
+            @Override public int compare(String a, String b) {
+                int cmp = order.get(b).compareTo(order.get(a));
+                return cmp != 0 ? cmp : b.compareTo(a);
+            }
+        });
+        List<String> keep = new ArrayList<String>();
+        String selfSlot = latestByActor.get(selfActor);
+        if (selfSlot != null) keep.add(selfSlot);
+        for (String act : actors) {
+            if (act.equals(selfActor)) continue;
+            if (keep.size() >= 2) break;
+            String slot = latestByActor.get(act);
+            if (slot != null) keep.add(slot);
+        }
+        return keep;
+    }
+
+    /**
+     * 与主程序同口径：只保留本机 + 最近活跃 1 台设备各自的最新 1 个槽（共 2 槽），
+     * 其余全部清理——包括同设备 .a/.b 交替写出的旧槽，这是远端槽越积越多的主因。
+     * 单次最多清理 16 个，下次同步继续收敛；只在同步成功后调用，不会丢数据。
+     */
+    static List<String> staleSlots(final Map<String, Long> updated, String selfActor) {
+        Map<String, Long> byActor = new LinkedHashMap<String, Long>();
+        Map<String, String> latestByActor = new LinkedHashMap<String, String>();
         for (Map.Entry<String, Long> e : updated.entrySet()) {
             String name = e.getKey();
             if (!Crdt.isSlot(name) || e.getValue() == null) continue;
             String actor = name.substring(0, 32);
             Long prev = byActor.get(actor);
-            if (prev == null || e.getValue() > prev) byActor.put(actor, e.getValue());
+            if (prev == null || e.getValue() > prev) {
+                byActor.put(actor, e.getValue());
+                latestByActor.put(actor, name);
+            }
         }
-        byActor.remove(selfActor);
-        if (byActor.size() <= 2) return Collections.emptyList();
-        List<Map.Entry<String, Long>> sorted =
-                new ArrayList<Map.Entry<String, Long>>(byActor.entrySet());
-        Collections.sort(sorted, new Comparator<Map.Entry<String, Long>>() {
-            @Override public int compare(Map.Entry<String, Long> a, Map.Entry<String, Long> b) {
-                return b.getValue().compareTo(a.getValue());
+        List<String> actors = new ArrayList<String>(byActor.keySet());
+        final Map<String, Long> order = byActor;
+        Collections.sort(actors, new Comparator<String>() {
+            @Override public int compare(String a, String b) {
+                int cmp = order.get(b).compareTo(order.get(a));
+                return cmp != 0 ? cmp : b.compareTo(a);
             }
         });
-        long day = 86400000L;
-        long ref = Math.abs(nowMs - sorted.get(0).getValue()) > day
-                ? sorted.get(0).getValue() : nowMs;
-        long cutoff = ref - 7L * day;
-        Set<String> victims = new HashSet<String>();
-        for (int i = 2; i < sorted.size() && victims.size() < 2; i++) {
-            if (sorted.get(i).getValue() < cutoff) victims.add(sorted.get(i).getKey());
+        Set<String> keep = new HashSet<String>();
+        String selfLatest = latestByActor.get(selfActor);
+        if (selfLatest != null) keep.add(selfLatest);
+        for (String act : actors) {
+            if (act.equals(selfActor)) continue;
+            if (keep.size() >= 2) break;
+            keep.add(latestByActor.get(act));
         }
-        if (victims.isEmpty()) return Collections.emptyList();
         List<String> out = new ArrayList<String>();
         for (String name : updated.keySet()) {
-            if (Crdt.isSlot(name) && victims.contains(name.substring(0, 32))) out.add(name);
+            if (Crdt.isSlot(name) && !keep.contains(name)) out.add(name);
+            if (out.size() >= 16) break;
         }
         Collections.sort(out);
         return out;

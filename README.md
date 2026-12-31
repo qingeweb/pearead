@@ -1,5 +1,6 @@
-> **本项目说明（pearead / 梨子阅读）**：本项目基于上游 [ch6vip/novel-sound](https://github.com/ch6vip/novel-sound)（GPL-3.0，Copyright © 2026 ch6vip）修改界面壳与适配功能。`prebuilt/core/` 中的 `libfqapi_core.so` 为上游预编译二进制，源码不公开，本项目不主张其版权。
-> 程序沿用 GPL-3.0 许可（见 [LICENSE](LICENSE)）；分发 APK 时按 GPL-3.0 提供对应修改源码与许可说明。Android 4.4 墨水屏原生版位于 `android44-lite/`，其 WebDAV 凭据由构建期本地配置注入，仓库不含明文凭据。
+> **二次开发声明（pearead / 梨子阅读）**：本项目基于上游 [ch6vip/novel-sound](https://github.com/ch6vip/novel-sound)（GPL-3.0，Copyright © 2026 ch6vip）进行二次开发，主要改动为 App 界面壳、Android 4.4–6 墨水屏原生版（`android44-lite/`）、多端同步与阅读排版适配。
+> 上游 `prebuilt/core/` 中的 `fqapi_core` 核心库为**预编译二进制、源码不公开**，本项目仅引用、不主张其版权，且本仓库不包含该二进制文件；构建前请从上游获取。完整说明见 [NOTICE.md](NOTICE.md)。
+> 程序沿用 GPL-3.0 许可（见 [LICENSE](LICENSE)）；分发 APK 时按 GPL-3.0 提供对应修改源码与许可说明。WebDAV 凭据由构建期本地配置注入，仓库不含明文凭据。
 
 <p align="center">
   <img src="assets/images/app_logo.webp" width="120" alt="什锦铺">

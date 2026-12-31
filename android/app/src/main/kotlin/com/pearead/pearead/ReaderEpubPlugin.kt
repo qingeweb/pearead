@@ -3,9 +3,12 @@ package com.pearead.pearead
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -19,7 +22,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.view.PixelCopy
+import android.view.Window
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
@@ -34,19 +41,31 @@ import java.net.URLConnection
 import java.util.ArrayDeque
 import java.util.UUID
 
-class ReaderEpubPlugin : FlutterPlugin {
+class ReaderEpubPlugin : FlutterPlugin, ActivityAware {
+    private var windowProvider: () -> android.view.Window? = { null }
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         binding.platformViewRegistry.registerViewFactory(
-            "pearead/reader_epub", ReaderEpubFactory(binding.applicationContext, binding.binaryMessenger),
+            "pearead/reader_epub", ReaderEpubFactory(binding.applicationContext, binding.binaryMessenger) { windowProvider() },
         )
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) = Unit
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        windowProvider = { binding.activity.window }
+    }
+    override fun onDetachedFromActivityForConfigChanges() { windowProvider = { null } }
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        windowProvider = { binding.activity.window }
+    }
+    override fun onDetachedFromActivity() { windowProvider = { null } }
 }
 
-private class ReaderEpubFactory(private val context: Context, private val messenger: BinaryMessenger) :
-    PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+private class ReaderEpubFactory(
+    private val context: Context,
+    private val messenger: BinaryMessenger,
+    private val windowProvider: () -> android.view.Window?,
+) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
-        ReaderEpubView(context, messenger, viewId, args as? Map<*, *> ?: emptyMap<Any, Any>())
+        ReaderEpubView(context, messenger, viewId, args as? Map<*, *> ?: emptyMap<Any, Any>(), windowProvider)
 }
 
 /** Keep Chromium's native selection handles, with its actions owned by Flutter. */
@@ -76,7 +95,13 @@ private class ReaderEpubWebView(context: Context) : WebView(context) {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private class ReaderEpubView(private val context: Context, messenger: BinaryMessenger, id: Int, arguments: Map<*, *>) : PlatformView {
+private class ReaderEpubView(
+    private val context: Context,
+    messenger: BinaryMessenger,
+    id: Int,
+    arguments: Map<*, *>,
+    private val windowProvider: () -> Window?,
+) : PlatformView {
     private data class Prepared(
         val epoch: Long, val section: Int, val key: String, val revision: Any,
         val html: String, val projection: JSONObject, val offset: Int,
@@ -109,6 +134,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
     private var disposed = false
     private var prepareResult: MethodChannel.Result? = null
     private var movement: Movement? = null
+    private var capturing = false
     private val movements = ArrayDeque<Movement>()
     private var turn: ReaderEpubTurnView? = null
     private var boundaryTurn = false
@@ -117,6 +143,11 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
     private var movementTimeout: Runnable? = null
     private var prepareTimeout: Runnable? = null
     private var boundaryTimeout: Runnable? = null
+    // 翻页快照复用两块缓冲（当前页 / 目标页），避免每翻一页分配并回收整屏
+    // ARGB_8888 位图造成 GC 抖动与卡顿；位图由本 View 在 dispose 时统一回收。
+    private val scratch = arrayOfNulls<Bitmap>(2)
+    private var backgroundKey = ""
+    private var backgroundBitmap: Bitmap? = null
     private val runtime = context.assets.open("reader_epub.js").bufferedReader().use { it.readText() }
 
     init {
@@ -135,6 +166,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
             textZoom = 100
         }
+        applyDefaultFontFamily(options)
         web.setBackgroundColor(Color.TRANSPARENT)
         web.isVerticalScrollBarEnabled = false
         web.isHorizontalScrollBarEnabled = false
@@ -181,6 +213,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                     val updated = JSONObject(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())
                     if (updated.toString() != options.toString()) {
                         options = updated
+                        applyDefaultFontFamily(updated)
                         if (bootedEpoch == prepared?.epoch) { ready = false; web.evaluateJavascript("window.__fqEpub.apply($options);", null) }
                     }
                     result.success(null)
@@ -374,18 +407,23 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
     }
 
     private fun dispatchMovement() {
-        if (!ready || disposed || movement != null || turn != null || movements.isEmpty()) return
+        if (!ready || disposed || capturing || movement != null || turn != null || movements.isEmpty()) return
         val next = movements.removeFirst()
         if (!matches(next.value)) { next.result?.error("STALE_DOCUMENT", "EPUB 章节已变化", null); dispatchMovement(); return }
         val name = next.value.optString("name")
         val animated = name in listOf("next", "previous", "page", "fraction") && next.value.optBoolean("animate", true)
         val requestedAnimation = options.optString("animation", options.optString("pageTurnStyle", "slide"))
-        // Ripple belongs to the Flutter page shader. A shared preference must
-        // still leave native EPUB pages turnable until that renderer supports it.
-        val animation = if (requestedAnimation in setOf("ripple", "ink", "softWipe", "cloud")) "slide" else requestedAnimation
-        if (animated && animation !in setOf("curl", "cover", "slide", "scroll", "none")) {
+        // 旧版 ripple 偏好映射到水墨消散；其余特效由原生快照层直接呈现。
+        val animation = if (requestedAnimation == "ripple") "ink" else requestedAnimation
+        if (animated && animation !in setOf("curl", "cover", "slide", "scroll", "ink", "softWipe", "cloud", "none")) {
             next.result?.error("UNSUPPORTED_ANIMATION", animation, null)
             nativeError("UNSUPPORTED_ANIMATION", "不支持的翻页动画: $animation"); dispatchMovement(); return
+        }
+        fun send() {
+            if (disposed) return
+            movement = next
+            movementTimeout = Runnable { if (movement === next) failPending("NAVIGATION_TIMEOUT", "EPUB 翻页未完成") }.also { handler.postDelayed(it, 12000) }
+            web.evaluateJavascript("window.__fqEpub.command(${next.value});", null)
         }
         if (animated && animation != "none") {
             val direction = when (name) {
@@ -394,18 +432,18 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                 "fraction" -> if (next.value.optDouble("fraction") < (lastPosition?.optInt("pageIndex") ?: 0).toDouble() / ((lastPosition?.optInt("pageCount") ?: 1) - 1).coerceAtLeast(1)) -1 else 1
                 else -> 1
             }
-            val snapshot = capture()
-            if (snapshot == null) {
-                next.result?.error("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 翻页画面", null)
-                nativeError("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 翻页画面"); dispatchMovement(); return
+            capturing = true
+            captureAsync(0) { snapshot ->
+                capturing = false
+                if (disposed) return@captureAsync
+                if (snapshot != null) {
+                    val color = parseTurnBackground(options)
+                    turn = ReaderEpubTurnView(context, snapshot, direction, if (!options.optBoolean("paged", true)) "scroll" else animation, color).also { frame.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+                }
+                // 快照偶发空白时不叠动画层，直接让 WebView 翻页，避免闪一下白屏。
+                send()
             }
-            val color = if (options.optBoolean("transparentBackground")) Color.TRANSPARENT else
-                runCatching { Color.parseColor(options.optString("background", "#ffffff")) }.getOrDefault(Color.WHITE)
-            turn = ReaderEpubTurnView(context, snapshot, direction, if (!options.optBoolean("paged", true)) "scroll" else animation, color).also { frame.addView(it, FrameLayout.LayoutParams(-1, -1)) }
-        }
-        movement = next
-        movementTimeout = Runnable { if (movement === next) failPending("NAVIGATION_TIMEOUT", "EPUB 翻页未完成") }.also { handler.postDelayed(it, 12000) }
-        web.evaluateJavascript("window.__fqEpub.command(${next.value});", null)
+        } else send()
     }
 
     private fun receive(value: JSONObject) {
@@ -474,26 +512,203 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
         })
     }
 
-    private fun capture(): Bitmap? {
+    /** 让未显式声明字体的 EPUB 默认落在真实系统字体，而不是 WebView 默认黑体。 */
+    private fun applyDefaultFontFamily(opts: JSONObject) {
+        val family = opts.optString("fontFamily", "").trim()
+        if (family.isEmpty() || family in setOf("serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui")) return
+        web.settings.standardFontFamily = family
+        web.settings.sansSerifFontFamily = family
+        web.settings.serifFontFamily = family
+    }
+
+    private fun parseTurnBackground(opts: JSONObject): Int {
+        val raw = opts.optString("background", "#ffffff")
+        return runCatching { Color.parseColor(raw) }.getOrElse {
+            val m = Regex("""rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)""").find(raw)
+            if (m != null) Color.argb(
+                ((m.groupValues[4].toDoubleOrNull() ?: 1.0) * 255).toInt().coerceIn(0, 255),
+                m.groupValues[1].toInt().coerceIn(0, 255),
+                m.groupValues[2].toInt().coerceIn(0, 255),
+                m.groupValues[3].toInt().coerceIn(0, 255),
+            ) else Color.WHITE
+        }
+    }
+
+    /** 按当前底板纹理/自定义背景加载并缓存解码位图，供翻页快照合成。 */
+    private fun backgroundImage(): Bitmap? {
+        val spec = options.optJSONObject("backgroundImage") ?: return null
+        val path = spec.optString("path")
+        if (path.isEmpty() || web.width <= 0 || web.height <= 0) return null
+        val isAsset = spec.optBoolean("isAsset")
+        val key = "$path|$isAsset|${web.width}x${web.height}"
+        if (key == backgroundKey) return backgroundBitmap
+        val assetPath = "flutter_assets/$path"
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            if (isAsset) context.assets.open(assetPath).use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            } else BitmapFactory.decodeFile(path, bounds)
+        } catch (_: Exception) {
+            backgroundKey = key; backgroundBitmap = null; return null
+        }
+        val bw = bounds.outWidth; val bh = bounds.outHeight
+        if (bw <= 0 || bh <= 0) {
+            backgroundKey = key; backgroundBitmap = null; return null
+        }
+        val ratio = minOf(1.5f, (web.width * 1.5f) / bw, (web.height * 1.5f) / bh)
+        val sample = maxOf(1, (1f / ratio).toInt())
+        val decoded = try {
+            val opt = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            if (isAsset) context.assets.open(assetPath).use {
+                BitmapFactory.decodeStream(it, null, opt)
+            } else BitmapFactory.decodeFile(path, opt)
+        } catch (_: Exception) { null }
+        backgroundBitmap?.recycle()
+        backgroundBitmap = decoded
+        backgroundKey = key
+        return decoded
+    }
+
+    private fun drawCover(canvas: Canvas, bitmap: Bitmap?, alpha: Int) {
+        if (bitmap == null || alpha <= 0) return
+        val scale = maxOf(web.width.toFloat() / bitmap.width, web.height.toFloat() / bitmap.height)
+        val dw = bitmap.width * scale; val dh = bitmap.height * scale
+        val dx = (web.width - dw) / 2f; val dy = (web.height - dh) / 2f
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { this.alpha = alpha }
+        canvas.drawBitmap(bitmap, null, RectF(dx, dy, dx + dw, dy + dh), paint)
+    }
+
+    private fun capture(slot: Int): Bitmap? {
         if (web.width <= 0 || web.height <= 0) return null
-        var bitmap: Bitmap? = null
         return try {
-            val target = Bitmap.createBitmap(web.width, web.height, Bitmap.Config.ARGB_8888)
-            bitmap = target
-            web.draw(Canvas(target)); target
-        } catch (_: OutOfMemoryError) { bitmap?.recycle(); null } catch (_: RuntimeException) { bitmap?.recycle(); null }
+            var target = scratch[slot]
+            if (target == null || target.isRecycled ||
+                target.width != web.width || target.height != web.height) {
+                target?.recycle()
+                target = Bitmap.createBitmap(web.width, web.height, Bitmap.Config.ARGB_8888)
+                scratch[slot] = target
+            }
+            val canvas = Canvas(target)
+            val base = parseTurnBackground(options)
+            // WebView 背景透明，先铺实底色与底板纹理再绘制正文，保证快照完全不透明，
+            // 动画层不会透出底下已翻页的 WebView，消除文字闪烁。
+            target.eraseColor(if (Color.alpha(base) == 0) Color.WHITE else base)
+            val spec = options.optJSONObject("backgroundImage")
+            if (spec != null) {
+                val imageAlpha = (spec.optDouble("alpha", 1.0) * 255).toInt().coerceIn(0, 255)
+                drawCover(canvas, backgroundImage(), imageAlpha)
+                val overlayAlpha = (spec.optDouble("overlayAlpha", 0.0) * imageAlpha).toInt().coerceIn(0, 255)
+                if (overlayAlpha > 0) {
+                    val overlay = parseTurnBackground(JSONObject().put("background", spec.optString("overlayColor", "#000000")))
+                    canvas.drawColor(Color.argb(overlayAlpha, Color.red(overlay), Color.green(overlay), Color.blue(overlay)))
+                }
+            }
+            web.draw(canvas)
+            target
+        } catch (_: OutOfMemoryError) { null } catch (_: RuntimeException) { null }
+    }
+
+    /** 硬件加速 WebView 偶发 draw() 出空白帧；空白快照会让翻页动画闪一下，必须丢弃并重试。 */
+    private fun hasContent(bitmap: Bitmap): Boolean {
+        val base = bitmap.getPixel(0, 0)
+        val br = Color.red(base); val bg = Color.green(base); val bb = Color.blue(base)
+        var differences = 0
+        for (y in 16 until bitmap.height step 16) {
+            for (x in 16 until bitmap.width step 16) {
+                val c = bitmap.getPixel(x, y)
+                val delta = kotlin.math.abs(Color.red(c) - br) +
+                    kotlin.math.abs(Color.green(c) - bg) +
+                    kotlin.math.abs(Color.blue(c) - bb)
+                if (delta > 60 && ++differences > 10) return true
+            }
+        }
+        return false
+    }
+
+    private fun snapshotBuffer(slot: Int): Bitmap? {
+        if (web.width <= 0 || web.height <= 0) return null
+        var target = scratch[slot]
+        if (target == null || target.isRecycled ||
+            target.width != web.width || target.height != web.height) {
+            target?.recycle()
+            target = Bitmap.createBitmap(web.width, web.height, Bitmap.Config.ARGB_8888)
+            scratch[slot] = target
+        }
+        return target
+    }
+
+    private fun findSurfaceView(view: View): android.view.SurfaceView? {
+        if (view is android.view.SurfaceView) return view
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findSurfaceView(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 从承载 Flutter/WebView 合成结果的 SurfaceView 复制像素：硬件加速 WebView
+     *  的 draw(Canvas) 在软件位图上会返回空白，PixelCopy 能稳定拿到真实页面。 */
+    private fun captureAsync(slot: Int, done: (Bitmap?) -> Unit) {
+        val window = windowProvider()
+        val surface = window?.decorView?.let(::findSurfaceView)
+        if (surface == null || android.os.Build.VERSION.SDK_INT < 26) {
+            done(captureContent(slot)); return
+        }
+        val target = snapshotBuffer(slot)
+        if (target == null) { done(null); return }
+        val overlay = turn
+        val hidOverlay = overlay != null && overlay.visibility == View.VISIBLE
+        if (hidOverlay) overlay.visibility = View.INVISIBLE
+        val surfaceRect = Rect()
+        surface.getGlobalVisibleRect(surfaceRect)
+        val webRect = Rect()
+        web.getGlobalVisibleRect(webRect)
+        val rect = Rect(
+            (webRect.left - surfaceRect.left).coerceAtLeast(0),
+            (webRect.top - surfaceRect.top).coerceAtLeast(0),
+            (webRect.right - surfaceRect.left).coerceAtMost(surface.width),
+            (webRect.bottom - surfaceRect.top).coerceAtMost(surface.height),
+        )
+        if (rect.width() != target.width || rect.height() != target.height) {
+            done(captureContent(slot)); return
+        }
+        try {
+            PixelCopy.request(surface, rect, target, { result ->
+                if (hidOverlay) overlay.visibility = View.VISIBLE
+                val ok = result == PixelCopy.SUCCESS && !disposed && hasContent(target)
+                done(if (ok) target else null)
+            }, handler)
+        } catch (_: Exception) {
+            if (hidOverlay) overlay.visibility = View.VISIBLE
+            done(captureContent(slot))
+        }
+    }
+
+    private fun captureContent(slot: Int): Bitmap? {
+        repeat(2) {
+            val candidate = capture(slot) ?: return null
+            if (hasContent(candidate)) return candidate
+        }
+        return null
     }
 
     private fun animateTarget(complete: (Boolean) -> Unit) {
         val overlay = turn
         if (overlay == null) { complete(true); return }
-        val target = capture()
-        if (target == null) {
-            removeTurn(); nativeError("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 目标页画面"); complete(false); return
-        }
-        boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
-        overlay.showTarget(target, options.optLong("animationDurationMs", 240)) {
-            removeTurn(); complete(true)
+        captureAsync(1) { target ->
+            if (disposed) return@captureAsync
+            if (target == null) {
+                // 目标页快照无效时撤掉动画层直接显示 WebView 新页，避免空白闪屏。
+                removeTurn(); complete(true); return@captureAsync
+            }
+            boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
+            overlay.showTarget(target, options.optLong("animationDurationMs", 240)) {
+                removeTurn(); complete(true)
+            }
         }
     }
 
@@ -604,5 +819,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
         channel.setMethodCallHandler(null)
         web.stopLoading(); web.removeJavascriptInterface("FqReader")
         frame.removeAllViews(); web.destroy()
+        for (i in scratch.indices) { scratch[i]?.recycle(); scratch[i] = null }
+        backgroundBitmap?.recycle(); backgroundBitmap = null
     }
 }

@@ -195,14 +195,17 @@ android {
     }
 }
 
-// 发布包命名统一为「梨子阅读-<版本>-arm64.apk」（不带括号里的 versionCode）。
+// 发布包命名统一为「梨子阅读-<版本>-arm64.apk」/「梨子阅读-<版本>-armv7.apk」
+// （不带括号里的 versionCode）。每次构建同时产出 armv7 与 arm64 两个 ABI。
 // AGP 9 用 androidComponents.onVariants 替代已移除的 applicationVariants。
 androidComponents {
     onVariants { variant ->
         val ver = flutter.versionName
         variant.outputs.forEach { output ->
             val current = output.outputFileName.get()
-            if (current.contains("arm64") ||
+            if (current.contains("armeabi-v7a") || current.contains("armv7")) {
+                output.outputFileName.set("梨子阅读-$ver-armv7.apk")
+            } else if (current.contains("arm64") ||
                 (!current.contains("arm") && !current.contains("x86"))
             ) {
                 output.outputFileName.set("梨子阅读-$ver-arm64.apk")

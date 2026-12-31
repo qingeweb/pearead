@@ -6,6 +6,7 @@ import 'package:xml/xml.dart';
 import '../app_log.dart';
 import '../platform_channel.dart';
 import '../webdav_http_client.dart';
+import 'cloud_sync_transport.dart';
 import 'sync_document.dart';
 import 'sync_worker.dart';
 
@@ -60,6 +61,8 @@ class WebDavSyncTransport implements SyncTransport {
   final String authorization;
   final bool allowInsecureTls;
   late final HttpClient client;
+  /// 一次 PROPFIND 同时取回 ETag 与最后修改时间，供 list/fingerprints/updatedAt 复用。
+  Map<String, ({String? etag, DateTime? modified})>? _probeCache;
   Future<({int status, Uint8List bytes})> request(
     String method,
     Uri uri, {
@@ -106,39 +109,74 @@ class WebDavSyncTransport implements SyncTransport {
     }
   }
 
-  @override
-  Future<List<String>> list() async {
+  /// 单次 PROPFIND 同时取回槽位名、ETag 与最后修改时间，避免多轮目录往返。
+  Future<Map<String, ({String? etag, DateTime? modified})>> _probe() async {
+    final cached = _probeCache;
+    if (cached != null) return cached;
     final r = await request(
       'PROPFIND',
       root,
       headers: {'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
       bytes: Uint8List.fromList(
         utf8.encode(
-          '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+          '<?xml version="1.0"?>'
+          '<d:propfind xmlns:d="DAV:"><d:prop>'
+          '<d:resourcetype/><d:getetag/><d:getlastmodified/>'
+          '</d:prop></d:propfind>',
         ),
       ),
     );
     if (r.status != 207) throw SyncFailure('WebDAV 列表失败（HTTP ${r.status}）');
+    final out = <String, ({String? etag, DateTime? modified})>{};
     try {
       final xml = XmlDocument.parse(utf8.decode(r.bytes));
-      final names = <String>{};
       for (final e in xml.descendants.whereType<XmlElement>().where(
-        (e) => e.name.local == 'href' && e.name.namespaceUri == 'DAV:',
+        (e) => e.name.local == 'response' && e.name.namespaceUri == 'DAV:',
       )) {
-        final target = root.resolve(e.innerText);
+        String? href, etag, modified;
+        for (final child in e.childElements) {
+          if (child.name.namespaceUri != 'DAV:') continue;
+          if (child.name.local == 'href') {
+            href = child.innerText;
+          } else if (child.name.local == 'propstat') {
+            for (final prop in child.childElements.where(
+              (c) => c.name.local == 'prop',
+            )) {
+              for (final p in prop.childElements) {
+                if (p.name.local == 'getetag') etag = p.innerText.trim();
+                if (p.name.local == 'getlastmodified') {
+                  modified = p.innerText.trim();
+                }
+              }
+            }
+          }
+        }
+        if (href == null) continue;
+        final target = root.resolve(href);
         if (target.origin != root.origin) continue;
         final segments = target.pathSegments;
         final name = segments.isEmpty ? '' : segments.last;
-        if (syncSlotPattern.hasMatch(name) &&
-            root.resolve(name).path == target.path) {
-          names.add(name);
+        if (!syncSlotPattern.hasMatch(name) ||
+            root.resolve(name).path != target.path) {
+          continue;
         }
+        DateTime? time;
+        if (modified != null && modified.isNotEmpty) {
+          try {
+            time = HttpDate.parse(modified).toUtc();
+          } catch (_) {}
+        }
+        out[name] = (etag: etag, modified: time);
       }
-      return names.toList();
     } catch (_) {
       throw const SyncFailure('WebDAV 返回了无效的文件列表');
     }
+    _probeCache = out;
+    return out;
   }
+
+  @override
+  Future<List<String>> list() async => (await _probe()).keys.toList();
 
   @override
   Future<Uint8List?> read(String name) async {
@@ -161,115 +199,27 @@ class WebDavSyncTransport implements SyncTransport {
     if (![200, 201, 204].contains(r.status)) {
       throw SyncFailure('WebDAV 写入失败（HTTP ${r.status}）');
     }
+    _probeCache = null;
   }
 
   @override
   Future<Map<String, String>> fingerprints() async {
-    final r = await request(
-      'PROPFIND',
-      root,
-      headers: {'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
-      bytes: Uint8List.fromList(
-        utf8.encode(
-          '<?xml version="1.0"?>'
-          '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:getlastmodified/></d:prop></d:propfind>',
-        ),
-      ),
-    );
-    if (r.status != 207) return const {};
     final out = <String, String>{};
-    try {
-      final xml = XmlDocument.parse(utf8.decode(r.bytes));
-      for (final e in xml.descendants.whereType<XmlElement>().where(
-        (e) => e.name.local == 'response' && e.name.namespaceUri == 'DAV:',
-      )) {
-        String? name, etag, modified;
-        for (final child in e.childElements) {
-          if (child.name.namespaceUri != 'DAV:') continue;
-          if (child.name.local == 'href') name = child.innerText;
-          if (child.name.local == 'propstat') {
-            for (final prop in child.childElements.where(
-              (c) => c.name.local == 'prop',
-            )) {
-              for (final p in prop.childElements) {
-                if (p.name.local == 'getetag') etag = p.innerText.trim();
-                if (p.name.local == 'getlastmodified') {
-                  modified = p.innerText.trim();
-                }
-              }
-            }
-          }
-        }
-        if (name == null) continue;
-        final target = root.resolve(name);
-        if (target.origin != root.origin) continue;
-        final segments = target.pathSegments;
-        final fileName = segments.isEmpty ? '' : segments.last;
-        if (!syncSlotPattern.hasMatch(fileName) ||
-            root.resolve(fileName).path != target.path) {
-          continue;
-        }
-        final fp = etag?.isNotEmpty == true ? etag! : modified;
-        if (fp != null && fp.isNotEmpty) out[fileName] = fp;
-      }
-    } catch (_) {
-      return const {};
+    for (final entry in (await _probe()).entries) {
+      final fp = entry.value.etag?.isNotEmpty == true
+          ? entry.value.etag!
+          : entry.value.modified?.toIso8601String();
+      if (fp != null && fp.isNotEmpty) out[entry.key] = fp;
     }
     return out;
   }
 
   @override
   Future<Map<String, DateTime>> updatedAt() async {
-    final r = await request(
-      'PROPFIND',
-      root,
-      headers: {'Depth': '1', 'Content-Type': 'application/xml; charset=utf-8'},
-      bytes: Uint8List.fromList(
-        utf8.encode(
-          '<?xml version="1.0"?>'
-          '<d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/></d:prop></d:propfind>',
-        ),
-      ),
-    );
-    if (r.status != 207) return const {};
     final out = <String, DateTime>{};
-    try {
-      final xml = XmlDocument.parse(utf8.decode(r.bytes));
-      for (final e in xml.descendants.whereType<XmlElement>().where(
-        (e) => e.name.local == 'response' && e.name.namespaceUri == 'DAV:',
-      )) {
-        String? name;
-        String? modified;
-        for (final child in e.childElements) {
-          if (child.name.namespaceUri != 'DAV:') continue;
-          if (child.name.local == 'href') name = child.innerText;
-          if (child.name.local == 'propstat') {
-            for (final prop in child.childElements.where(
-              (c) => c.name.local == 'prop',
-            )) {
-              for (final p in prop.childElements) {
-                if (p.name.local == 'getlastmodified') {
-                  modified = p.innerText.trim();
-                }
-              }
-            }
-          }
-        }
-        if (name == null || modified == null) continue;
-        final target = root.resolve(name);
-        if (target.origin != root.origin) continue;
-        final segments = target.pathSegments;
-        final fileName = segments.isEmpty ? '' : segments.last;
-        if (!syncSlotPattern.hasMatch(fileName) ||
-            root.resolve(fileName).path != target.path) {
-          continue;
-        }
-        try {
-          out[fileName] = HttpDate.parse(modified).toUtc();
-        } catch (_) {}
-      }
-    } catch (_) {
-      return const {};
+    for (final entry in (await _probe()).entries) {
+      final time = entry.value.modified;
+      if (time != null) out[entry.key] = time;
     }
     return out;
   }
@@ -281,6 +231,7 @@ class WebDavSyncTransport implements SyncTransport {
     if (![200, 204].contains(r.status)) {
       throw SyncFailure('WebDAV 删除失败（HTTP ${r.status}）');
     }
+    _probeCache = null;
   }
 
   @override
@@ -373,21 +324,103 @@ class NativeSyncTransport implements SyncTransport {
 /// Both slots are read; incomplete writes fall back to the last valid slot.
 /// Each installation writes only its own pair, so concurrent installations
 /// cannot overwrite each other even when a server ignores conditional PUT.
+/// readRaw 的结果：仅含压缩原始字节，不做解压解码。
+class SyncRawRead {
+  const SyncRawRead(
+    this.toRead,
+    this.raw,
+    this.unchanged,
+    this.obsolete,
+    this.failedDownloads,
+  );
+  final List<String> toRead;
+  final Map<String, Uint8List?> raw;
+  final Set<String> unchanged;
+  final Set<String> obsolete;
+  final Set<String> failedDownloads;
+}
+
 class SyncExchange {
-  SyncExchange(this.transport, {this.parallelReads = 1});
+  SyncExchange(
+    this.transport, {
+    this.parallelReads = 1,
+    this.maxRecentActors = 2,
+    this.maxDownloadSlots = 2,
+    this.selfActor,
+  });
   final SyncTransport transport;
 
   /// 网络 IO 并发路数；解码仍按序单路执行，避免低配机内存峰值过高。
   final int parallelReads;
 
+  /// 只下载最近活跃的若干台设备（含本机）的最新槽，避免历史安装残留拖慢同步。
+  final int maxRecentActors;
+  /// 单轮最多下载的槽位数；为每台保留一个备用槽以防最新槽损坏。
+  final int maxDownloadSlots;
+  /// 本机设备码，确保本机槽始终在读取范围内。
+  final String? selfActor;
+
   /// 本次 readAll 读取到的云端指纹，供调用方复用，避免重复列目录。
   Map<String, String> lastFingerprints = const {};
+  /// 本次 readAll 读取到的槽位修改时间，供调用方复用做自动清理。
+  Map<String, DateTime> lastSlotTimes = const {};
   /// 本次因指纹未变而跳过下载的槽位，供调用方避免多余写回。
   final Set<String> unchangedSlots = <String>{};
   /// 本次解码确认是旧协议/不兼容格式的槽位，供调用方自动从云端清理。
   final Set<String> obsoleteSlots = <String>{};
+  /// 下载失败且重试后仍不可读的槽位；不得写入指纹缓存，下一轮需重新拉取。
+  final Set<String> failedDownloads = <String>{};
 
-  Future<Map<String, SyncSlot>> readAll({
+  /// 按最近活跃时间挑选少量需要读取的槽位。
+  ///
+  /// 每台设备写出的都是完整合并文档，因此只需读取最近活跃设备的最新槽。
+  /// 单槽损坏时由 readAll 的逐槽重试与下一个槽兜底，不再重复下载备用槽。
+  /// 没有时间信息时保持原有全量读取，避免误裁无时间元数据的服务。
+  List<String> _selectSlots(
+    List<String> ordered,
+    Map<String, DateTime> times,
+  ) {
+    if (times.isEmpty || ordered.length <= maxDownloadSlots) return ordered;
+    final latestByActor = <String, DateTime>{};
+    final slotsByActor = <String, List<String>>{};
+    for (final name in ordered) {
+      final actor = name.substring(0, 32);
+      final time = times[name] ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final prev = latestByActor[actor];
+      if (prev == null || time.isAfter(prev)) latestByActor[actor] = time;
+      (slotsByActor[actor] ??= []).add(name);
+    }
+    final actors = latestByActor.keys.toList()
+      ..sort((a, b) {
+        final cmp = latestByActor[b]!.compareTo(latestByActor[a]!);
+        return cmp != 0 ? cmp : b.compareTo(a);
+      });
+    final keep = <String>[];
+    for (final actor in actors.take(maxRecentActors)) {
+      final slots = slotsByActor[actor]!;
+      slots.sort((a, b) =>
+          (times[b] ?? DateTime.fromMillisecondsSinceEpoch(0))
+              .compareTo(times[a] ?? DateTime.fromMillisecondsSinceEpoch(0)));
+      keep.add(slots.first);
+    }
+    if (selfActor != null &&
+        !keep.any((name) => name.startsWith(selfActor!))) {
+      final own = slotsByActor[selfActor];
+      if (own != null && own.isNotEmpty) {
+        own.sort((a, b) =>
+            (times[b] ?? DateTime.fromMillisecondsSinceEpoch(0))
+                .compareTo(times[a] ?? DateTime.fromMillisecondsSinceEpoch(0)));
+        keep.add(own.first);
+      }
+    }
+    return keep.take(maxDownloadSlots).toList();
+  }
+
+  /// 只负责列目录、指纹筛选与下载原始槽位字节，不做解压解码。
+  /// 主程序把它与 CRDT 合并、指纹、编码融合到一次 worker 调用中，
+  /// 避免数 MB 的解码文档反复跨 isolate 深拷贝；readAll 保留旧行为供测试与
+  /// 其他调用方使用。
+  Future<SyncRawRead> readRaw({
     bool prepare = true,
     Map<String, String>? cachedFingerprints,
     void Function(String phase)? mark,
@@ -405,11 +438,15 @@ class SyncExchange {
     if (names.length > 128) throw const SyncFailure('同步目录超过 64 台设备，请更换目录');
     final ordered = names.toList();
     final current = await transport.fingerprints();
+    final times = await transport.updatedAt();
     lastFingerprints = current;
+    lastSlotTimes = times;
     mark?.call('list');
+    final selected = _selectSlots(ordered, times);
     // 逐槽比对指纹：只下载内容发生变化的槽，未变槽的内容已在本地合并文档中。
     unchangedSlots.clear();
     obsoleteSlots.clear();
+    failedDownloads.clear();
     final cache = cachedFingerprints;
     if (cache != null && cache.isNotEmpty && current.isNotEmpty) {
       for (final name in ordered) {
@@ -417,25 +454,70 @@ class SyncExchange {
         if (now != null && now == cache[name]) unchangedSlots.add(name);
       }
     }
-    // 全部槽位指纹与上次成功同步完全一致 → 云端快照没有变化，直接复用本地
+    // 选中槽位指纹与上次成功同步完全一致 → 云端快照没有变化，直接复用本地
     // 已持久化的合并文档，省掉每槽「取下载链接 + 下载 + 解压校验」。
-    if (ordered.isNotEmpty && unchangedSlots.length == ordered.length) {
-      return const {};
+    if (selected.isNotEmpty &&
+        selected.every(unchangedSlots.contains)) {
+      return SyncRawRead(const [], const {}, unchangedSlots, obsoleteSlots, failedDownloads);
     }
-    final toRead = unchangedSlots.isEmpty
-        ? ordered
-        : ordered.where((name) => !unchangedSlots.contains(name)).toList();
+    final toRead = selected.where((name) => !unchangedSlots.contains(name)).toList();
+    final raw = await downloadRaw(toRead, onStatus: onStatus, retry: false);
+    if (toRead.isNotEmpty) {
+      final total = toRead.fold<int>(0, (sum, name) => sum + (raw[name]?.length ?? 0));
+      AppLog.i('sync', 'downloadSlots=${toRead.length} bytes=$total');
+      mark?.call('download');
+    }
+    return SyncRawRead(toRead, raw, unchangedSlots, obsoleteSlots, failedDownloads);
+  }
+
+  Future<Map<String, Uint8List?>> downloadRaw(
+    List<String> names, {
+    void Function(String status)? onStatus,
+    required bool retry,
+  }) async {
     final raw = <String, Uint8List?>{};
     final limit = parallelReads.clamp(1, 6);
     onStatus?.call('正在下载云端记录…');
-    for (var start = 0; start < toRead.length; start += limit) {
-      final batch = toRead.skip(start).take(limit).toList();
-      final results = await Future.wait(batch.map(transport.read));
+    var downloaded = 0;
+    for (var start = 0; start < names.length; start += limit) {
+      final batch = names.skip(start).take(limit).toList();
+      final results = await Future.wait(
+        batch.map((name) async {
+          try {
+            return await transport.read(name);
+          } on CloudTransientFailure catch (e) {
+            AppLog.w('sync', '${retry ? 'slotDownloadRetryFailed' : 'slotDownloadFailed'} $name: ${e.message}');
+            failedDownloads.add(name);
+            return null;
+          }
+        }),
+      );
       for (var i = 0; i < batch.length; i++) {
         raw[batch[i]] = results[i];
       }
+      downloaded += batch.length;
+      if (names.length > limit) {
+        onStatus?.call('正在下载云端记录（$downloaded/${names.length}）…');
+      }
     }
-    if (toRead.isNotEmpty) mark?.call('download');
+    return raw;
+  }
+
+  Future<Map<String, SyncSlot>> readAll({
+    bool prepare = true,
+    Map<String, String>? cachedFingerprints,
+    void Function(String phase)? mark,
+    void Function(String status)? onStatus,
+  }) async {
+    final rawRead = await readRaw(
+      prepare: prepare,
+      cachedFingerprints: cachedFingerprints,
+      mark: mark,
+      onStatus: onStatus,
+    );
+    final toRead = rawRead.toRead;
+    final raw = rawRead.raw;
+    if (toRead.isEmpty) return const {};
     // 解压 + JSON 解析 + SHA-256 校验放到常驻后台 worker，避免低配机同步时界面卡死。
     onStatus?.call('正在解析云端记录…');
     final decoded = await SyncWorker.instance
@@ -455,14 +537,7 @@ class SyncExchange {
         .where((name) => !obsoleteSlots.contains(name))
         .toList();
     if (retryNames.isNotEmpty) {
-      final retryRaw = <String, Uint8List?>{};
-      for (var start = 0; start < retryNames.length; start += limit) {
-        final batch = retryNames.skip(start).take(limit).toList();
-        final results = await Future.wait(batch.map(transport.read));
-        for (var i = 0; i < batch.length; i++) {
-          retryRaw[batch[i]] = results[i];
-        }
-      }
+      final retryRaw = await downloadRaw(retryNames, retry: true);
       final retry = await SyncWorker.instance
           .run<({Map<String, SyncSlot> slots, Set<String> failed,
             Map<String, String> reasons})>(

@@ -93,6 +93,25 @@ void main() {
     },
   );
 
+  test('发现列表规则为空时回退搜索列表规则（社区书源常见写法）', () {
+    final parsed = LegadoBookSource.parseJsonText('''[{
+      "bookSourceName": "社区回退源",
+      "bookSourceUrl": "https://fallback.example",
+      "exploreUrl": "分类::/list/{{page}}",
+      "ruleExplore": {"name": "h2@text"},
+      "ruleSearch": {"bookList": "li.book", "name": "a@text"}
+    },{
+      "bookSourceName": "禁用发现源",
+      "bookSourceUrl": "https://disabled.example",
+      "enabledExplore": false,
+      "exploreUrl": "分类::/list/{{page}}",
+      "ruleExplore": {},
+      "ruleSearch": {"bookList": "li.book"}
+    }]''');
+    expect(parsed[0].supportsExplore, isTrue);
+    expect(parsed[1].supportsExplore, isFalse);
+  });
+
   test(
     'LegadoSourceIo supports File, URL, and QR image encode/decode round-trip',
     () async {

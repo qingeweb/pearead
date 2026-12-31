@@ -75,6 +75,10 @@ class SystemFontService {
   /// 加载成功后可供 ThemeData 使用的字体族名；null 表示没有可应用的系统字体。
   final ValueNotifier<String?> fontFamily = ValueNotifier<String?>(null);
 
+  /// 当前系统字体的真实家族名（从字体文件 name 表读取），供 EPUB WebView
+  /// 按已安装系统字体名渲染，避免系统字体被 WebView 回退成默认黑体。
+  final ValueNotifier<String?> activeFontFamily = ValueNotifier<String?>(null);
+
   /// 系统字号（fontScale）。默认 1.0，探测到后更新。
   final ValueNotifier<double> fontScale = ValueNotifier<double>(1.0);
 
@@ -85,6 +89,7 @@ class SystemFontService {
   int _familySeq = 0;
   bool _started = false;
   bool _refreshing = false;
+  DateTime? _lastProbeAt;
 
   /// 只在 Android 上尝试；其余平台保持默认字体。
   Future<void> init() async {
@@ -111,6 +116,13 @@ class SystemFontService {
     if (kIsWeb || !Platform.isAndroid) return;
     if (forceReload) _loadedKey = null;
     if (_refreshing) return;
+    // 快速切回前台时不必重复扫描 100+ 系统字库；手动换字体会 forceReload 绕过。
+    if (!forceReload &&
+        _lastProbeAt != null &&
+        DateTime.now().difference(_lastProbeAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastProbeAt = DateTime.now();
     _refreshing = true;
     try {
       Map<String, dynamic>? info;
@@ -143,6 +155,9 @@ class SystemFontService {
           final key = 'manual|$manual|${stat.size}|${stat.modified.microsecondsSinceEpoch}';
           if (key == _loadedKey && fontFamily.value != null) return;
           if (await _loadFont(manual)) {
+            // 漏写 _loadedKey 会让每次 resumed 都重新读取并装载整份手动字体
+            // （数十 MB 的 TTF 解析会直接卡住 UI，日志里 family 序号不断递增）。
+            _loadedKey = key;
             debugPrint('[system-font] 使用手动字体 $manual');
             return;
           }
@@ -198,6 +213,7 @@ class SystemFontService {
           return;
         }
       }
+      activeFontFamily.value = null;
       debugPrint('[system-font] 全部候选加载失败，保持默认字体');
     } finally {
       _refreshing = false;
@@ -224,8 +240,9 @@ class SystemFontService {
     }
   }
 
-  /// 打开文件选择器并立即应用所选字体；选择结果会持久保存。
-  Future<ImportedFont?> pickAndApplyFont() async {
+  /// 打开文件选择器并把字体复制进 App 私有目录、登记到已导入字体列表；
+  /// 不修改全局手动字体（供阅读页/阅读偏好页与设置页共用同一套字体库）。
+  Future<ImportedFont?> pickImportedFont() async {
     if (kIsWeb || !Platform.isAndroid) return null;
     final raw = await _pickerChannel.invokeMethod<dynamic>('pickFont');
     if (raw is! Map) return null;
@@ -234,6 +251,13 @@ class SystemFontService {
     final displayName = await FontNameReader.read(font.path);
     font = font.withDisplayName(displayName ?? font.name);
     await reloadImportedFonts();
+    return font;
+  }
+
+  /// 打开文件选择器并立即应用所选字体；选择结果会持久保存。
+  Future<ImportedFont?> pickAndApplyFont() async {
+    final font = await pickImportedFont();
+    if (font == null) return null;
     await setManualFontPath(font.path);
     return font;
   }
@@ -291,6 +315,7 @@ class SystemFontService {
         ..addFont(Future.value(ByteData.sublistView(bytes)));
       await loader.load();
       fontFamily.value = family;
+      activeFontFamily.value = await FontNameReader.read(path);
       debugPrint('[system-font] 已加载系统字体 $path -> $family');
       return true;
     } catch (e) {

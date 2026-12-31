@@ -66,6 +66,20 @@ const List<ReaderTapZoneAction> oneHandReaderTapZones = [
   ReaderTapZoneAction.nextPage,
 ];
 
+/// 左手翻页九宫格：左列下一页、右列上一页、中列菜单。
+/// 左手握持时拇指点左侧即可连续向后翻，需要回翻时点右侧。
+const List<ReaderTapZoneAction> leftHandReaderTapZones = [
+  ReaderTapZoneAction.nextPage,
+  ReaderTapZoneAction.menu,
+  ReaderTapZoneAction.prevPage,
+  ReaderTapZoneAction.nextPage,
+  ReaderTapZoneAction.menu,
+  ReaderTapZoneAction.prevPage,
+  ReaderTapZoneAction.nextPage,
+  ReaderTapZoneAction.menu,
+  ReaderTapZoneAction.prevPage,
+];
+
 /// 全屏翻页九宫格：只有正中一格是菜单，其余八格全部下一页。
 /// 来自 #147 报告人附的图：单手使用时点屏幕下半部分（乃至除正中外的
 /// 任何位置）都翻页，只有正中区域才打开菜单。

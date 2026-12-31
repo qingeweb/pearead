@@ -339,7 +339,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   Future<ReaderFont?> _pickFont() async {
-    final font = await _device.pickFont();
+    // 与设置页共用 SystemFontService 的持久化字体库：导入的字体复制到
+    // App 私有目录并登记，重启后仍可选用，不会被阅读页独立清理。
+    final font = await SystemFontService.instance.pickImportedFont();
     if (font == null) return null;
     try {
       await ReaderFonts.load(font.path);
@@ -347,7 +349,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
       if (mounted) _showMessage('已导入字体过多，重启应用后可继续更换字体');
       return null;
     }
-    return font;
+    return ReaderFont(path: font.path, name: font.name);
   }
 
   Future<ReaderBackgroundImage?> _pickBackgroundImage() async {
@@ -590,6 +592,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         preferences.style.text('titleFont') !=
         _preferences.style.text('titleFont');
     final fontChanged = preferences.fontPath != _preferences.fontPath;
+    final sizeChanged = preferences.fontSize != _preferences.fontSize;
     // 全刷规则已移到 App 设置的全局偏好；这里只在主题预设变化时重算。
     final intervalChanged = preferences.themePreset != _preferences.themePreset;
     final joinChanged =
@@ -624,7 +627,30 @@ extension _ReaderPagePreferences on _ReaderPageState {
     if (titleFontChanged) {
       unawaited(_loadTitleFont(preferences.style.text('titleFont')));
     }
+    // EPUB 原书排版默认保留出版物字体与字号；一旦用户在阅读设置里改了字体或
+    // 字号，就关闭对应覆盖开关并持久化，否则原生 EPUB 渲染会继续忽略阅读设置。
+    if (_nativeEpub && (fontChanged || sizeChanged)) {
+      unawaited(
+        _updateEpubFeatureOverrides(fontChanged: fontChanged, sizeChanged: sizeChanged),
+      );
+    }
     if (_controlsVisible) unawaited(_loadVideoMatch());
+  }
+
+  Future<void> _updateEpubFeatureOverrides({
+    required bool fontChanged,
+    required bool sizeChanged,
+  }) async {
+    final features = await ReaderEpubLayoutPreferences.load(widget.bookId);
+    final updates = <String, bool>{
+      if (fontChanged && features.flag('font', true)) 'font': false,
+      if (sizeChanged && features.flag('size', true)) 'size': false,
+    };
+    if (updates.isEmpty) return;
+    final next = features.update(updates);
+    await ReaderEpubLayoutPreferences.save(widget.bookId, next);
+    if (!mounted) return;
+    _setState(() => _epubFeatures = next);
   }
 
   Future<void> _showTextReplacement() async {

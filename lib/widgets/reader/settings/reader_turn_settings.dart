@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../services/reader_preferences.dart';
+import '../../../services/reader_tap_zones.dart';
 import '../reader_scroll_mode_setting.dart';
 import '../reader_theme.dart';
 import 'reader_settings_widgets.dart';
@@ -21,10 +22,39 @@ class ReaderTurnSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final preset = ReaderSettingsTheme.of(context);
     final paperOverridden = preset != value.themePreset;
+    final leftHand = _isLeftHandTurn(value.tapZones);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _turnRow(),
+        ReaderSettingsRow(
+          label: '左手翻页',
+          child: ReaderSettingsChipRow(
+            children: [
+              ReaderSettingsChip(
+                key: const ValueKey('reader-turn-left-hand'),
+                label: leftHand ? '已开启' : '开启',
+                selected: leftHand,
+                onTap: () => onChanged(
+                  value.copyWith(
+                    tapZones: List<ReaderTapZoneAction>.of(leftHandReaderTapZones),
+                  ),
+                ),
+              ),
+              if (leftHand)
+                ReaderSettingsChip(
+                  key: const ValueKey('reader-turn-left-hand-off'),
+                  label: '恢复默认',
+                  selected: false,
+                  onTap: () => onChanged(
+                    value.copyWith(
+                      tapZones: List<ReaderTapZoneAction>.of(defaultReaderTapZones),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
         ReaderSettingsRow(
           label: '文字方向',
           child: ReaderSettingsChipRow(
@@ -94,6 +124,14 @@ class ReaderTurnSettings extends StatelessWidget {
           ),
       ],
     );
+  }
+
+  static bool _isLeftHandTurn(List<ReaderTapZoneAction> zones) {
+    if (zones.length != leftHandReaderTapZones.length) return false;
+    for (var i = 0; i < zones.length; i++) {
+      if (zones[i] != leftHandReaderTapZones[i]) return false;
+    }
+    return true;
   }
 
   Widget _turnRow() {

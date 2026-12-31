@@ -7,10 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../services/reader_background_textures.dart';
 import '../../services/reader_config_values.dart';
 import '../../services/reader_ai_features.dart';
 import '../../services/reader_epub_document.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/system_font_service.dart';
+import 'eink_reading.dart';
 import 'reader_theme.dart';
 
 @immutable
@@ -182,7 +185,14 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       'fontWeight': p.fontWeight,
       'fontPath': p.fontPath,
       'titleFontPath': p.style.text('titleFont'),
-      'fontFamily': p.builtinSerifFont ? 'serif' : 'sans-serif',
+      // 读者选「系统字体」时，把探测到的真实系统字体家族名交给 EPUB WebView，
+      // 否则 WebView 会以默认 sans-serif（黑体）显示，跟手机实际系统字体不一致。
+      'fontFamily': p.builtinSerifFont
+          ? 'serif'
+          : (p.fontPath.isEmpty
+              ? (SystemFontService.instance.activeFontFamily.value ??
+                  'sans-serif')
+              : 'sans-serif'),
       'lineHeight': p.lineHeight,
       'letterSpacing': p.letterSpacing * p.fontSize,
       'titleLetterSpacing': p.letterSpacing * p.titleSize,
@@ -193,7 +203,14 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       'color': _color(p.effectiveTextColor),
       'forceColor': p.hasCustomTextColor,
       'accentColor': _color(p.effectiveAccentColor),
-      'background': _color(p.effectiveBackgroundColor),
+      // 底板纹理/自定义背景图由 Flutter 层绘制；把同款背景交给原生快照合成，
+      // 翻页动画层与底层画面一致，才能既保留动画又不出现文字闪烁。
+      'background': _color(
+        p.effectiveBackgroundColor.a == 0
+            ? p.themePreset.backgroundColor
+            : p.effectiveBackgroundColor,
+      ),
+      'backgroundImage': _backgroundImage(p),
       'paddingLeft': p.paddingLeft,
       'paddingRight': p.paddingRight,
       'paddingTop': p.paddingTop,
@@ -226,9 +243,41 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           key: widget.features.flag(key, true),
       },
       'imageClick': widget.imageClick,
-      'animation': p.instantSwipeTurn ? 'none' : p.pageTurnStyle.name,
+      // 与 TXT/在线书统一走 einkEffectiveTurnStyle：墨水屏禁用普通翻页动画，
+      // 三个 shader 特效按已确认规则在所有主题放行；纹理与自定义背景已由原生快照合成。
+      'animation': einkEffectiveTurnStyle(
+        eink: p.themePreset == ReaderThemePreset.eink,
+        instantSwipeTurn: p.instantSwipeTurn,
+        pageTurnStyle: p.pageTurnStyle,
+      ).name,
       'animationDurationMs': widget.animationDurationMs,
       ...widget.layoutOptions,
+    };
+  }
+
+  Map<String, dynamic>? _backgroundImage(ReaderPreferences p) {
+    final type = p.activeBackgroundType;
+    final raw = p.activeBackgroundPath;
+    if (type <= 0 && !p.useCustomImage) return null;
+    final isAsset = type == 1;
+    final path = isAsset
+        ? ReaderBackgroundTextures.resolveAssetPath(raw)
+        : (type == 2 ? raw : p.customImagePath);
+    if (path == null || path.isEmpty) return null;
+    final overlayColor = switch (p.customImageOverlayMode) {
+      ReaderImageOverlayMode.black => Colors.black,
+      ReaderImageOverlayMode.white => Colors.white,
+      ReaderImageOverlayMode.followText =>
+        p.effectiveTextColor.computeLuminance() > 0.4
+            ? Colors.black
+            : Colors.white,
+    };
+    return {
+      'path': path,
+      'isAsset': isAsset,
+      'alpha': p.backgroundImageAlpha,
+      'overlayColor': _color(overlayColor),
+      'overlayAlpha': p.useCustomImage ? p.customImageOverlayOpacity : 0,
     };
   }
 
@@ -484,26 +533,29 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       return const Center(child: Text('原书排版目前由 Android 阅读引擎提供'));
     }
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final size = constraints.biggest;
-        final options = _options(size);
-        _sync(size);
-        return AndroidView(
-          viewType: 'pearead/reader_epub',
-          creationParamsCodec: const StandardMessageCodec(),
-          creationParams: {
-            ...widget.document.toJson(),
-            'privateAssets': widget.privateAssets,
-            'section': widget.sectionIndex,
-            'offset': widget.initialTextOffset,
-            'options': options,
-            'docKey': widget.docKey,
-            'contentRevision': widget.contentRevision,
-          },
-          onPlatformViewCreated: (id) => _created(id, size),
-        );
-      },
+    return ValueListenableBuilder<String?>(
+      valueListenable: SystemFontService.instance.activeFontFamily,
+      builder: (context, _, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          final size = constraints.biggest;
+          final options = _options(size);
+          _sync(size);
+          return AndroidView(
+            viewType: 'pearead/reader_epub',
+            creationParamsCodec: const StandardMessageCodec(),
+            creationParams: {
+              ...widget.document.toJson(),
+              'privateAssets': widget.privateAssets,
+              'section': widget.sectionIndex,
+              'offset': widget.initialTextOffset,
+              'options': options,
+              'docKey': widget.docKey,
+              'contentRevision': widget.contentRevision,
+            },
+            onPlatformViewCreated: (id) => _created(id, size),
+          );
+        },
+      ),
     );
   }
 }

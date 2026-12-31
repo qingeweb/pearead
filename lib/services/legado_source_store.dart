@@ -148,6 +148,52 @@ class LegadoSourceStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<int> setEnabledBatch(
+    Iterable<String> sourceUrls,
+    bool enabled,
+  ) async {
+    await init();
+    final set = sourceUrls.toSet();
+    var changed = 0;
+    for (var i = 0; i < _sources.length; i++) {
+      final src = _sources[i];
+      if (!set.contains(src.bookSourceUrl) || src.enabled == enabled) continue;
+      _sources[i] = src.copyWith(enabled: enabled);
+      changed++;
+    }
+    if (changed == 0) return 0;
+    if (!enabled && _activeSourceUrl != null && set.contains(_activeSourceUrl)) {
+      _activeSourceUrl = null;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (_activeSourceUrl == null) {
+      await prefs.remove(_activeSourcePrefsKey);
+    }
+    await _saveSources();
+    notifyListeners();
+    return changed;
+  }
+
+  Future<int> setGroupBatch(
+    Iterable<String> sourceUrls,
+    String group,
+  ) async {
+    await init();
+    final set = sourceUrls.toSet();
+    final trimmed = group.trim();
+    var changed = 0;
+    for (var i = 0; i < _sources.length; i++) {
+      final src = _sources[i];
+      if (!set.contains(src.bookSourceUrl)) continue;
+      _sources[i] = src.copyWith(bookSourceGroup: trimmed);
+      changed++;
+    }
+    if (changed == 0) return 0;
+    await _saveSources();
+    notifyListeners();
+    return changed;
+  }
+
   Future<void> remove(String sourceUrl) async {
     await init();
     final existing = findByUrl(sourceUrl);

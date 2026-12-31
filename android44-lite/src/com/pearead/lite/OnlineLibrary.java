@@ -706,9 +706,22 @@ final class OnlineLibrary {
         return new LegadoService(store).content(src, b, ch);
     }
 
+    /** 缓存取消标志：置位后不再提交新章节，并中断正在等待的抓取线程。 */
+    static final class CancelFlag {
+        private volatile boolean cancelled = false;
+        void cancel() { cancelled = true; }
+        boolean isCancelled() { return cancelled; }
+    }
+
     /** 批量缓存章节（并发 4 线程）；返回实际缓存成功数。 */
     int cacheRange(OnlineBook book, List<NetSource.Chapter> chapters,
                    int from, int count, ProgressCallback cb) {
+        return cacheRange(book, chapters, from, count, cb, null);
+    }
+
+    /** 批量缓存章节（支持随时取消）；返回实际缓存成功数。 */
+    int cacheRange(OnlineBook book, List<NetSource.Chapter> chapters,
+                   int from, int count, ProgressCallback cb, CancelFlag cancel) {
         final int total = Math.min(count, chapters.size() - from);
         if (total <= 0 || from < 0) return 0;
         final java.util.concurrent.atomic.AtomicInteger done =
@@ -718,16 +731,19 @@ final class OnlineLibrary {
         java.util.concurrent.ExecutorService pool =
                 java.util.concurrent.Executors.newFixedThreadPool(4);
         for (int i = from; i < from + total; i++) {
+            if (cancel != null && cancel.isCancelled()) break;
             final NetSource.Chapter ch = chapters.get(i);
             pool.execute(new Runnable() {
                 @Override public void run() {
                     try {
+                        if (cancel != null && cancel.isCancelled()) return;
                         File cf = cacheFile(book.id, ch.id);
                         if (!cf.exists()) {
                             if (book.source != null && book.source.startsWith(SOURCE_LEGADO)) {
                                 writeUtf8(cf, fetchLegado(book, ch));
                             } else {
                                 NetSource.ContentResult r = fetchFanqie(ch);
+                                if (cancel != null && cancel.isCancelled()) return;
                                 if (r.preview && new Prefs(ctx).fallbackSource()) {
                                     String filled = fallbackFill(book, ch);
                                     if (filled != null && filled.length() > r.content.length()) {
@@ -743,15 +759,20 @@ final class OnlineLibrary {
                         if (cf.exists()) markPinned(book.id, ch.id);
                         done.incrementAndGet();
                     } catch (Exception e) {
-                        Log.w(TAG, "cache chapter failed: " + ch.title + " " + e.getMessage());
+                        if (cancel == null || !cancel.isCancelled()) {
+                            Log.w(TAG, "cache chapter failed: " + ch.title + " " + e.getMessage());
+                        }
                     } finally {
                         int p = progress.incrementAndGet();
-                        if (cb != null) cb.onProgress(p, total);
+                        if (cb != null && (cancel == null || !cancel.isCancelled())) {
+                            cb.onProgress(p, total);
+                        }
                     }
                 }
             });
         }
         pool.shutdown();
+        if (cancel != null && cancel.isCancelled()) pool.shutdownNow();
         try {
             if (!pool.awaitTermination(10, java.util.concurrent.TimeUnit.MINUTES)) {
                 pool.shutdownNow();

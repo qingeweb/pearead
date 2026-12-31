@@ -21,8 +21,12 @@ typedef PreparedSyncProfile = ({
 });
 
 /// 合并 + 指纹 + 槽位编码整段放进后台计算，低配机上不阻塞 UI 线程。
-({SyncDocument merged, SyncSlot outgoing, String fingerprint,
-  Uint8List bytes, int sequence}) prepareSyncPublish(
+///
+/// 指纹与槽位编码复用同一次全文档规范 JSON 序列化：旧实现先后调用
+/// `syncJson(document.toJson())` 与 `outgoing.encode()`，对数 MB 的 CRDT
+/// 文档等于把最贵的排序序列化做了两遍。
+({SyncDocument merged, SyncSnapshot snapshot, SyncSlot outgoing,
+  String fingerprint, Uint8List bytes, int sequence}) prepareSyncPublish(
   SyncDocument local,
   List<SyncSlot> slots,
   String actor,
@@ -32,21 +36,50 @@ typedef PreparedSyncProfile = ({
   for (final slot in slots) {
     merged.merge(slot.document, lenient: true);
   }
+  merged.pruneStaleActors(actor);
   var next = sequence;
   for (final slot in slots) {
     if (slot.device == actor && slot.sequence > next) next = slot.sequence;
   }
-  final outgoing = SyncSlot(actor, next + 1, merged.copy());
-  final fingerprint = sha256
-      .convert(utf8.encode(syncJson(outgoing.document.toJson())))
-      .toString();
+  // merged 之后只读，outgoing 与本机 _document 共享同一份文档即可，
+  // 省掉低配机上对整份 CRDT 的又一次全量拷贝。
+  final outgoing = SyncSlot(actor, next + 1, merged);
+  final documentJson = syncDocumentJson(merged);
+  final fingerprint = sha256.convert(utf8.encode(documentJson)).toString();
   return (
     merged: merged,
+    snapshot: SyncSnapshot.fromDocument(merged),
     outgoing: outgoing,
     fingerprint: fingerprint,
-    bytes: outgoing.encode(),
+    bytes: outgoing.encode(documentJson: documentJson),
     sequence: next,
   );
+}
+
+/// 轻量比较两份 CRDT 文档是否一致，避免在主线程对整份文档做两次
+/// `syncJson(toJson())` 规范序列化（阅读/同步时可直接导致界面卡顿）。
+bool sameSyncDocument(SyncDocument a, SyncDocument b) {
+  if (identical(a, b)) return true;
+  if (a.vector.length != b.vector.length ||
+      a.records.length != b.records.length) {
+    return false;
+  }
+  for (final e in a.vector.entries) {
+    if (b.vector[e.key] != e.value) return false;
+  }
+  for (final e in a.records.entries) {
+    final other = b.records[e.key];
+    if (other == null || other.length != e.value.length) return false;
+    for (var i = 0; i < e.value.length; i++) {
+      final x = e.value[i], y = other[i];
+      if (x.dot != y.dot ||
+          x.wall != y.wall ||
+          syncJson(x.value) != syncJson(y.value)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /// 对本地持久化的同步状态做完整校验与归一化（必须在后台执行：
@@ -146,23 +179,164 @@ SyncSnapshot readValidatedSnapshot(Object? raw, String errorMessage) {
   return normalized;
 }
 
+String encodeBaselineValues(Map<String, dynamic> values) =>
+    syncJson(values);
+
+({String? documentJson, String? baselineJson}) encodeProfileStrings(
+  PreparedSyncProfile prepared, {
+  required bool needDocument,
+  required bool needBaseline,
+}) => (
+  documentJson: needDocument ? syncDocumentJson(prepared.document) : null,
+  baselineJson: needBaseline ? encodeBaselineValues(prepared.baseline.values) : null,
+);
+
 String encodePreparedProfile(
   PreparedSyncProfile prepared, {
   required bool includeUpstream,
-}) => jsonEncode({
-  'actor': prepared.actor,
-  'sequence': prepared.sequence,
-  'published': prepared.published,
-  'document': prepared.document.toJson(),
-  'baseline': prepared.baseline.values,
-  'lastSuccess': prepared.lastSuccess?.millisecondsSinceEpoch,
-  if (includeUpstream) 'upstreamEstablished': prepared.upstreamEstablished,
-  'pending': ?prepared.pending,
-  'slotFingerprints': prepared.slotFingerprints,
-});
+  String? documentJson,
+  String? baselineJson,
+}) {
+  final out = StringBuffer('{"actor":${syncJson(prepared.actor)},'
+      '"sequence":${prepared.sequence},'
+      '"published":${syncJson(prepared.published)},'
+      '"document":${documentJson ?? syncDocumentJson(prepared.document)},'
+      '"baseline":${baselineJson ?? syncJson(prepared.baseline.values)},'
+      '"lastSuccess":${prepared.lastSuccess?.millisecondsSinceEpoch},');
+  if (includeUpstream) out.write('"upstreamEstablished":true,');
+  if (prepared.pending != null) out.write('"pending":${syncJson(prepared.pending)},');
+  out.write('"slotFingerprints":${syncJson(prepared.slotFingerprints)}}');
+  return out.toString();
+}
 
 SyncSnapshot snapshotFromBackup(LibraryBackup backup) =>
     SyncSnapshot.fromBackup(backup);
+
+String _decodeFailureReason(String name, Uint8List bytes, Object e) {
+  final magic = bytes.length >= 2
+      ? '${bytes[0].toRadixString(16).padLeft(2, '0')}'
+          '${bytes[1].toRadixString(16).padLeft(2, '0')}'
+      : '-';
+  final detail = '$e'.replaceAll('\n', ' ');
+  // 旧协议残留槽（如 fqapp.multi-device-sync）内容完整但格式不兼容，
+  // 重新下载不会改变结果，单独标记以便跳过重试并从云端清理。
+  final incompatible = e is FormatException &&
+      detail.contains('同步文件格式不兼容');
+  return '${incompatible ? 'incompatible:' : ''}'
+      '${e.runtimeType}: '
+      '${detail.length > 200 ? detail.substring(0, 200) : detail} '
+      '(bytes=${bytes.length}, magic=$magic)';
+}
+
+/// 解压解码 + CRDT 合并 + 指纹/快照/槽位编码一次在后台 worker 内完成。
+///
+/// 旧实现先让 worker 解码 3 份完整 CRDT 文档回传主线程，再连同本地文档
+/// 一起发回 worker 合并；每次跨 isolate 传递都要深拷贝数 MB 的对象图，
+/// 低配 RK3566 上仅这一项就能拖慢数十秒并推高内存峰值。融合后跨 isolate
+/// 只传压缩后的原始字节（几百 KB）与最终合并结果，且每份槽位解码后即可回收。
+({SyncDocument merged, SyncSnapshot snapshot, SyncSlot outgoing,
+  String fingerprint, Uint8List bytes, int sequence,
+  String documentJson, String? baselineJson,
+  Map<String, String> reasons}) decodeMergePublish(
+  SyncDocument local,
+  List<String> ordered,
+  Map<String, Uint8List?> raw,
+  String actor,
+  int sequence, {
+  Map<String, dynamic>? baselineValues,
+}) {
+  final merged = local.copy();
+  final reasons = <String, String>{};
+  final seenSequence = <String, int>{};
+  for (final name in ordered) {
+    final bytes = raw[name];
+    if (bytes == null) {
+      reasons[name] = 'empty';
+      continue;
+    }
+    try {
+      final slot = SyncSlot.decode(bytes, name);
+      final slotActor = name.substring(0, 32);
+      if ((seenSequence[slotActor] ?? 0) >= slot.sequence) continue;
+      merged.merge(slot.document, lenient: true);
+      seenSequence[slotActor] = slot.sequence;
+      if (slot.device == actor && slot.sequence > sequence) {
+        sequence = slot.sequence;
+      }
+    } catch (e) {
+      reasons[name] = _decodeFailureReason(name, bytes, e);
+    }
+  }
+  merged.pruneStaleActors(actor);
+  final outgoing = SyncSlot(actor, sequence + 1, merged);
+  final documentJson = syncDocumentJson(merged);
+  final fingerprint = sha256.convert(utf8.encode(documentJson)).toString();
+  return (
+    merged: merged,
+    snapshot: SyncSnapshot.fromDocument(merged),
+    outgoing: outgoing,
+    fingerprint: fingerprint,
+    bytes: outgoing.encode(documentJson: documentJson),
+    sequence: sequence,
+    documentJson: documentJson,
+    baselineJson:
+        baselineValues == null ? null : encodeBaselineValues(baselineValues),
+    reasons: reasons,
+  );
+}
+
+/// 仅把重试下载成功的新槽合并进上一轮结果，避免低配机为 1~2 个补下槽
+/// 重新解压、解码、合并并序列化全部旧槽（小方糕日志中该段可达 30~40s）。
+({SyncDocument merged, SyncSnapshot snapshot, SyncSlot outgoing,
+  String fingerprint, Uint8List bytes, int sequence,
+  String documentJson, String? baselineJson,
+  Map<String, String> reasons}) mergeAdditionalSlots(
+  SyncDocument base,
+  List<String> ordered,
+  Map<String, Uint8List?> raw,
+  String actor,
+  int sequence, {
+  Map<String, dynamic>? baselineValues,
+}) {
+  final merged = base.copy();
+  final reasons = <String, String>{};
+  final seenSequence = <String, int>{};
+  for (final name in ordered) {
+    final bytes = raw[name];
+    if (bytes == null) {
+      reasons[name] = 'empty';
+      continue;
+    }
+    try {
+      final slot = SyncSlot.decode(bytes, name);
+      final slotActor = name.substring(0, 32);
+      if ((seenSequence[slotActor] ?? 0) >= slot.sequence) continue;
+      merged.merge(slot.document, lenient: true);
+      seenSequence[slotActor] = slot.sequence;
+      if (slot.device == actor && slot.sequence > sequence) {
+        sequence = slot.sequence;
+      }
+    } catch (e) {
+      reasons[name] = _decodeFailureReason(name, bytes, e);
+    }
+  }
+  merged.pruneStaleActors(actor);
+  final outgoing = SyncSlot(actor, sequence + 1, merged);
+  final documentJson = syncDocumentJson(merged);
+  final fingerprint = sha256.convert(utf8.encode(documentJson)).toString();
+  return (
+    merged: merged,
+    snapshot: SyncSnapshot.fromDocument(merged),
+    outgoing: outgoing,
+    fingerprint: fingerprint,
+    bytes: outgoing.encode(documentJson: documentJson),
+    sequence: sequence,
+    documentJson: documentJson,
+    baselineJson:
+        baselineValues == null ? null : encodeBaselineValues(baselineValues),
+    reasons: reasons,
+  );
+}
 
 ({Map<String, SyncSlot> slots, Set<String> failed, Map<String, String> reasons})
     decodeSlots(
@@ -182,19 +356,7 @@ SyncSnapshot snapshotFromBackup(LibraryBackup backup) =>
       final slot = SyncSlot.decode(bytes, name);
       if ((slots[actor]?.sequence ?? 0) < slot.sequence) slots[actor] = slot;
     } catch (e) {
-      final magic = bytes.length >= 2
-          ? '${bytes[0].toRadixString(16).padLeft(2, '0')}'
-              '${bytes[1].toRadixString(16).padLeft(2, '0')}'
-          : '-';
-      final detail = '$e'.replaceAll('\n', ' ');
-      // 旧协议残留槽（如 fqapp.multi-device-sync）内容完整但格式不兼容，
-      // 重新下载不会改变结果，单独标记以便跳过重试并从云端清理。
-      final incompatible = e is FormatException &&
-          detail.contains('同步文件格式不兼容');
-      reasons[name] = '${incompatible ? 'incompatible:' : ''}'
-          '${e.runtimeType}: '
-          '${detail.length > 200 ? detail.substring(0, 200) : detail} '
-          '(bytes=${bytes.length}, magic=$magic)';
+      reasons[name] = _decodeFailureReason(name, bytes, e);
     }
   }
   final failed = <String>{};
@@ -206,7 +368,7 @@ SyncSnapshot snapshotFromBackup(LibraryBackup backup) =>
 }
 
 String documentVersion(SyncDocument document) =>
-    syncJson(document.toJson());
+    syncDocumentJson(document);
 
 ({SyncDocument document, SyncSnapshot snapshot}) reconcileWebDav(
   SyncDocument merged,

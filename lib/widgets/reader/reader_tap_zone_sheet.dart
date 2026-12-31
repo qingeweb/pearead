@@ -209,6 +209,8 @@ class _PresetButtons extends StatelessWidget {
         const SizedBox(width: 12),
         _button('单手模式', oneHandReaderTapZones),
         const SizedBox(width: 12),
+        _button('左手翻页', leftHandReaderTapZones),
+        const SizedBox(width: 12),
         _button('全屏翻页', fullscreenReaderTapZones),
       ],
     );

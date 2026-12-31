@@ -71,7 +71,8 @@ public class ReaderSettingsActivity extends Activity {
     }
 
     private String layoutSummary() {
-        return "字号 " + prefs.textSize() + " · 行距 " + prefs.lineSpacing();
+        return "字号 " + prefs.textSize() + " · 行距 " + prefs.lineSpacing()
+                + (prefs.boldText() ? " · 加粗" : "");
     }
 
     private String appearanceSummary() {
@@ -142,22 +143,53 @@ public class ReaderSettingsActivity extends Activity {
             }
         });
         row(root, "行距", String.valueOf(prefs.lineSpacing()), new Runnable() {
-            @Override public void run() { pickSpacing(root, false); }
+            @Override public void run() {
+                new FloatStepper(ReaderSettingsActivity.this, "行距", prefs.lineSpacing(),
+                        1.0f, 3.0f, 0.05f, "", new FloatStepper.Listener() {
+                            @Override public void onValue(float v) {
+                                prefs.setLineSpacing(v);
+                                refresh(root);
+                            }
+                        }).show();
+            }
         });
         row(root, "段距", String.valueOf(prefs.paragraphSpacing()), new Runnable() {
-            @Override public void run() { pickSpacing(root, true); }
+            @Override public void run() {
+                new FloatStepper(ReaderSettingsActivity.this, "段距", prefs.paragraphSpacing(),
+                        0f, 3.0f, 0.05f, "", new FloatStepper.Listener() {
+                            @Override public void onValue(float v) {
+                                prefs.setParagraphSpacing(v);
+                                refresh(root);
+                            }
+                        }).show();
+            }
         });
         row(root, "左右边距", prefs.marginH() + " px", new Runnable() {
-            @Override public void run() { pickNumber(root, "左右边距", new int[]{0,12,22,32,44,60},
-                    prefs.marginH(), new ValueSetter() {
-                        @Override public void set(int v) { prefs.setMarginH(v); refresh(root); }
-                    }); }
+            @Override public void run() {
+                new FloatStepper(ReaderSettingsActivity.this, "左右边距", prefs.marginH(),
+                        0f, 80f, 2f, " px", new FloatStepper.Listener() {
+                            @Override public void onValue(float v) {
+                                prefs.setMarginH((int) v);
+                                refresh(root);
+                            }
+                        }).show();
+            }
         });
         row(root, "上下边距", prefs.marginV() + " px", new Runnable() {
-            @Override public void run() { pickNumber(root, "上下边距", new int[]{0,12,18,28,40,60},
-                    prefs.marginV(), new ValueSetter() {
-                        @Override public void set(int v) { prefs.setMarginV(v); refresh(root); }
-                    }); }
+            @Override public void run() {
+                new FloatStepper(ReaderSettingsActivity.this, "上下边距", prefs.marginV(),
+                        0f, 80f, 2f, " px", new FloatStepper.Listener() {
+                            @Override public void onValue(float v) {
+                                prefs.setMarginV((int) v);
+                                refresh(root);
+                            }
+                        }).show();
+            }
+        });
+        toggle(root, "字体加粗", prefs.boldText(), new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton b, boolean v) {
+                prefs.setBoldText(v);
+            }
         });
         toggle(root, "首行缩进", prefs.firstLineIndent(), new CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(CompoundButton b, boolean v) { prefs.setFirstLineIndent(v); }
@@ -170,6 +202,9 @@ public class ReaderSettingsActivity extends Activity {
         });
         toggle(root, "显示页码", prefs.showFooter(), new CompoundButton.OnCheckedChangeListener() {
             @Override public void onCheckedChanged(CompoundButton b, boolean v) { prefs.setShowFooter(v); }
+        });
+        toggle(root, "底部状态栏", prefs.showReaderStatus(), new CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(CompoundButton b, boolean v) { prefs.setShowReaderStatus(v); }
         });
     }
 
@@ -243,6 +278,7 @@ public class ReaderSettingsActivity extends Activity {
         if ("全局字体百分比".equals(key)) return prefs.fontScalePercent() + "%";
         if ("清除字体缓存并应用全局字体".equals(key)) return "如字体未生效可点此";
         if ("字号".equals(key)) return String.valueOf(prefs.textSize());
+        if ("字体加粗".equals(key)) return prefs.boldText() ? "已开启" : "关闭";
         if ("行距".equals(key)) return String.valueOf(prefs.lineSpacing());
         if ("段距".equals(key)) return String.valueOf(prefs.paragraphSpacing());
         if ("左右边距".equals(key)) return prefs.marginH() + " px";
@@ -410,21 +446,6 @@ public class ReaderSettingsActivity extends Activity {
                 @Override public void onClick(DialogInterface d, int which) {
                     setter.set(values[which]);
                     d.dismiss();
-                }
-            }).show();
-    }
-
-    private void pickSpacing(LinearLayout container, final boolean paragraph) {
-        final float[] values = paragraph
-                ? new float[]{0f, 0.3f, 0.55f, 0.8f, 1.2f}
-                : new float[]{1.2f, 1.4f, 1.55f, 1.7f, 2.0f};
-        String[] labels = {"紧凑", "略紧", "默认", "宽松", "很宽松"};
-        new InkDialog(this).setTitle(paragraph ? "段距" : "行距")
-            .setItems(labels, new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int which) {
-                    if (paragraph) prefs.setParagraphSpacing(values[which]);
-                    else prefs.setLineSpacing(values[which]);
-                    refresh(container);
                 }
             }).show();
     }

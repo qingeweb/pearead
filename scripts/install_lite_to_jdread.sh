@@ -51,14 +51,47 @@ install_once() {
   MSYS_NO_PATHCONV=1 timeout 90 adb -s "$DEV" shell pm install -r /data/local/tmp/pearead-lite.apk
 }
 
-if ! install_once; then
-  echo "[install-lite] 首次安装被拦截，重试一次"
-  MSYS_NO_PATHCONV=1 adb -s "$DEV" shell am force-stop com.kingroot.kinguser >/dev/null 2>&1 || true
-  if ! install_once; then
-    echo "[install-lite] 自动安装失败，请检查设备弹窗或手动安装" >&2
-    exit 1
+# 部分 JDRead 固化的 KingRoot 会 hook system_server 拦截 pm install（只输出 pkg: 而无 Success）。
+# 此时改用系统安装器界面安装，KingRoot 对 packageinstaller 不拦截。
+install_via_ui() {
+  MSYS_NO_PATHCONV=1 timeout 30 adb -s "$DEV" shell \
+    "am start -a android.intent.action.VIEW -d file:///data/local/tmp/pearead-lite.apk -t application/vnd.android.package-archive" >/dev/null
+}
+
+# 同版本号覆盖时 versionCode 不变，不能用版本号判定安装成功。
+# 改为逐字节比对设备已安装 APK 与本次推送包，确保 KingRoot 拦截后不会误报成功。
+apk_matches() {
+  # Android 4.4 的 adb shell 不回传远端命令退出码，必须看 cmp 的输出：
+  # 相同文件无输出；不同文件输出 "xxx differ byte N"。
+  # 覆盖安装会在 /data/app/com.pearead.lite-1.apk 与 -2.apk 间交替，路径用 pm path 动态取。
+  local installed out
+  installed="$(MSYS_NO_PATHCONV=1 timeout 15 adb -s "$DEV" shell \
+    "pm path com.pearead.lite" 2>/dev/null | tr -d '\r' | sed 's/^package://' | head -1)"
+  [ -n "$installed" ] || return 1
+  out="$(MSYS_NO_PATHCONV=1 timeout 20 adb -s "$DEV" shell \
+    "cmp '$installed' /data/local/tmp/pearead-lite.apk 2>&1" 2>/dev/null || true)"
+  [ -z "$(echo "$out" | tr -d '\r')" ]
+}
+
+if apk_matches; then
+  echo "[install-lite] 设备已是最新包，跳过安装"
+else
+  OUT="$(install_once || true)"
+  if ! echo "$OUT" | grep -qi "Success" && ! apk_matches; then
+    echo "[install-lite] pm install 被拦截，改用系统安装器"
+    MSYS_NO_PATHCONV=1 adb -s "$DEV" shell am force-stop com.kingroot.kinguser >/dev/null 2>&1 || true
+    install_via_ui
+    # 等待系统安装器完成 API19 覆盖安装
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if apk_matches; then break; fi
+      sleep 1
+    done
   fi
+fi
+if ! apk_matches; then
+  echo "[install-lite] 自动安装失败，请检查设备弹窗或手动安装" >&2
+  exit 1
 fi
 
 MSYS_NO_PATHCONV=1 adb -s "$DEV" shell dumpsys package com.pearead.lite | grep -E "versionName|versionCode" || true
-echo "[install-lite] 安装完成"
+echo "[install-lite] 安装完成（APK 内容已核对一致）"

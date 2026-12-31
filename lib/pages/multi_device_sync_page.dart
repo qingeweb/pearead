@@ -7,6 +7,7 @@ import '../services/sync/sync_setup_session.dart';
 import '../services/sync/sync_transport.dart';
 import '../widgets/settings/settings_widgets.dart';
 import 'backup_snapshots_page.dart';
+import 'lan_sync_page.dart';
 import 'sync_setup_page.dart';
 
 class MultiDeviceSyncPage extends StatefulWidget {
@@ -45,7 +46,18 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
   @override
   void initState() {
     super.initState();
-    if (store is MultiDeviceSyncService) initialize();
+    if (store is MultiDeviceSyncService) {
+      (store as MultiDeviceSyncService).pauseAutoSync = true;
+      initialize();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (store is MultiDeviceSyncService) {
+      (store as MultiDeviceSyncService).pauseAutoSync = false;
+    }
+    super.dispose();
   }
 
   Future<void> initialize() async {
@@ -245,10 +257,25 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
           return ListView(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             children: [
-              SettingsGroupCard(
-                children: [
-                  SettingsRow(
-                    title: '启用自动同步',
+                SettingsGroupCard(
+                  children: [
+                    SettingsRow(
+                      title: '局域网同步',
+                      icon: LucideIcons.wifi,
+                      iconTile: true,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LanSyncPage(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                SettingsGroupCard(
+                  children: [
+                    SettingsRow(
+                      title: '启用自动同步',
                     icon: LucideIcons.refresh_cw,
                     iconTile: true,
                     subtitle:
