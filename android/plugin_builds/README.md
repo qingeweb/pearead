@@ -21,3 +21,4 @@ Upgrading the upstream packages to their current releases also upgrades
 implementation. Keep that separate migration out of this build fix. Remove an
 adapter once its locked upstream build supports built-in Kotlin, after checking
 the upstream Android settings and building the app again.
+
